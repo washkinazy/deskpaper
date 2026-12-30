@@ -5,7 +5,7 @@ build:
 
 install: build
     install -Dm755 target/release/veil "$HOME/.local/bin/veil"
-    install -Dm644 dev.washkinazy.Veil.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/dev.washkinazy.Veil.desktop"
+    install -Dm644 veil.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/veil.desktop"
 
 uninstall:
-    rm -f -- "$HOME/.local/bin/veil" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/dev.washkinazy.Veil.desktop"
+    rm -f -- "$HOME/.local/bin/veil" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/veil.desktop"

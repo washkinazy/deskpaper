@@ -22,7 +22,7 @@ use crate::{
     wallpaper,
 };
 
-const APP_ID: &str = "dev.washkinazy.Veil";
+const APP_ID: &str = "veil";
 const PAGE_SIZE: usize = 36;
 const THUMBNAIL_BATCH: usize = 4;
 const MAX_DIRECTORY_ENTRIES: usize = 20_000;
