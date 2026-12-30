@@ -24,6 +24,8 @@ XDG Desktop Portal file-picker backend.
 To restore the saved wallpaper at login, add the following to your Niri config
 and remove the startup entry for your previous wallpaper renderer.
 
+Run `just uninstall` to remove the installed binary and application launcher.
+
 ```kdl
 spawn-at-startup "~/.local/bin/veil" "restore"
 ```
