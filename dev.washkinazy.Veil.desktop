@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Veil
+Comment=Choose a desktop wallpaper
+Exec=veil
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=wallpaper;background;

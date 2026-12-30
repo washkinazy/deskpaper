@@ -17,7 +17,8 @@ Build and install the binary with Rust and Just.
 just install
 ```
 
-Run `~/.local/bin/veil` to choose the first image. The chooser needs a working
+Open **Veil** from your application launcher or run `~/.local/bin/veil` to
+choose the first image. The chooser needs a working
 XDG Desktop Portal file-picker backend.
 
 To restore the saved wallpaper at login, add the following to your Niri config
