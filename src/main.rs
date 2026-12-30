@@ -6,6 +6,7 @@ mod gallery_style;
 mod picker;
 mod renderer;
 mod session;
+mod smooth_wheel;
 mod wallpaper;
 
 use std::{

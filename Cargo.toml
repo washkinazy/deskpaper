@@ -11,7 +11,7 @@ ashpd = { version = "0.14", features = ["file_chooser"] }
 calloop = "0.14"
 calloop-wayland-source = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-iced = { version = "0.14", default-features = false, features = ["image-without-codecs", "tiny-skia", "tokio", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "image-without-codecs", "tiny-skia", "tokio", "wayland"] }
 fastrand = "2"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

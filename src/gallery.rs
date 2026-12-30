@@ -3,12 +3,12 @@ use std::{
     fmt, fs,
     ops::Range,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
 use iced::{
-    Alignment, Color, Element, Fill, Pixels, Settings, Size, Task, Theme, font,
+    Alignment, Color, Element, Fill, Pixels, Settings, Size, Subscription, Task, Theme, font, time,
     widget::{
         Id, Space, button, column, container, image, keyed_column, operation, pick_list, row,
         scrollable, sensor, slider, text, text_input, tooltip,
@@ -20,6 +20,7 @@ use crate::{
     config::{self, BackgroundColor, Config, GalleryConfig, Scale},
     gallery_style as style, picker,
     session::{self, Session},
+    smooth_wheel::smooth_wheel,
     wallpaper,
 };
 
@@ -35,6 +36,38 @@ const GRID_PADDING: f32 = 12.0;
 const GRID_GAP: f32 = 12.0;
 const ROW_PITCH: f32 = TILE_HEIGHT + GRID_GAP;
 const OVERSCAN_ROWS: usize = 2;
+const WHEEL_STEP: f32 = 60.0;
+const SCROLL_TIME_CONSTANT: f32 = 0.038;
+
+struct WheelMotion {
+    position: f32,
+    target: f32,
+    updated: Instant,
+}
+
+impl WheelMotion {
+    fn redirect(&mut self, distance: f32, limit: f32) {
+        if (self.target - self.position) * distance < 0.0 {
+            self.target = self.position;
+        }
+        self.target = (self.target + distance).clamp(0.0, limit);
+    }
+
+    fn advance(&mut self, now: Instant, limit: f32) -> bool {
+        let dt = now.saturating_duration_since(self.updated).as_secs_f32();
+        self.updated = now;
+        self.target = self.target.min(limit);
+        self.position = self.position.min(limit);
+        let fraction = 1.0 - (-dt / SCROLL_TIME_CONSTANT).exp();
+        self.position += (self.target - self.position) * fraction;
+        if (self.target - self.position).abs() < 0.5 {
+            self.position = self.target;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 struct GalleryViewport {
     size: Size,
@@ -55,6 +88,7 @@ struct GridWindow {
     row_count: usize,
     rows: Range<usize>,
     first_visible: usize,
+    max_offset: f32,
 }
 
 impl GalleryViewport {
@@ -63,9 +97,8 @@ impl GalleryViewport {
         let columns = (((available_width + GRID_GAP) / (TILE_WIDTH + GRID_GAP)) as usize).max(1);
         let row_count = count.div_ceil(columns);
         let content_height = row_count as f32 * ROW_PITCH + 2.0 * GRID_PADDING;
-        let offset = self
-            .offset_y
-            .min((content_height - self.size.height).max(0.0));
+        let max_offset = (content_height - self.size.height).max(0.0);
+        let offset = self.offset_y.min(max_offset);
         let first_visible =
             (((offset - GRID_PADDING).max(0.0) / ROW_PITCH) as usize).min(row_count);
         let end_visible =
@@ -81,6 +114,7 @@ impl GalleryViewport {
             row_count,
             rows,
             first_visible,
+            max_offset,
         }
     }
 }
@@ -134,6 +168,9 @@ enum Message {
     Sort(Sort),
     GalleryResized(Size),
     GalleryScrolled(f32),
+    GalleryWheel(f32),
+    ScrollFrame(Instant),
+    DirectGalleryScroll,
     Thumbnails(usize, Outcome<Thumbnails>),
     Select(PathBuf),
     Random,
@@ -159,9 +196,11 @@ struct Gallery {
     background_hex: String,
     color_picker_open: bool,
     files: Vec<Wallpaper>,
+    matched: Vec<usize>,
     query: String,
     sort: Sort,
     viewport: GalleryViewport,
+    wheel_motion: Option<WheelMotion>,
     thumbnails: HashMap<PathBuf, Option<image::Handle>>,
     loading_thumbnails: bool,
     grid_revision: usize,
@@ -175,6 +214,7 @@ pub fn run() -> Result<()> {
     let path = config::path()?;
     iced::application(move || Gallery::open(&path), Gallery::update, Gallery::view)
         .title("Veil")
+        .subscription(Gallery::subscription)
         .theme(style::theme())
         .settings(Settings {
             default_text_size: TEXT_SIZE,
@@ -220,6 +260,51 @@ impl Gallery {
         };
         let task = folder.map_or_else(Task::none, |folder| app.scan(folder, false));
         (app, task)
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        if self.wheel_motion.is_some() {
+            time::every(Duration::from_millis(16)).map(Message::ScrollFrame)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn scroll_with_wheel(&mut self, lines: f32) -> Task<Message> {
+        if !lines.is_finite() {
+            return Task::none();
+        }
+        let limit = self.viewport.window(self.matched.len()).max_offset;
+        let position = self.viewport.offset_y.min(limit);
+        let motion = self.wheel_motion.get_or_insert_with(|| WheelMotion {
+            position,
+            target: position,
+            updated: Instant::now(),
+        });
+        motion.redirect(-lines * WHEEL_STEP, limit);
+        if motion.position == motion.target {
+            self.wheel_motion = None;
+        }
+        Task::none()
+    }
+
+    fn animate_scroll(&mut self, now: Instant) -> Task<Message> {
+        let limit = self.viewport.window(self.matched.len()).max_offset;
+        let Some(motion) = &mut self.wheel_motion else {
+            return Task::none();
+        };
+        let settled = motion.advance(now, limit);
+        let offset = motion.position;
+        if settled {
+            self.wheel_motion = None;
+        }
+        operation::scroll_to(
+            Id::new("gallery"),
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(offset),
+            },
+        )
     }
 
     fn scan(&mut self, folder: PathBuf, remember: bool) -> Task<Message> {
@@ -300,11 +385,21 @@ impl Gallery {
                 self.load_thumbnails()
             }
             Message::GalleryScrolled(offset_y) => {
-                if self.viewport.offset_y == offset_y {
-                    return Task::none();
-                }
+                let previous = self.viewport.window(self.matched.len());
                 self.viewport.offset_y = offset_y;
-                self.load_thumbnails()
+                let current = self.viewport.window(self.matched.len());
+                if previous.rows == current.rows && previous.first_visible == current.first_visible
+                {
+                    Task::none()
+                } else {
+                    self.load_thumbnails()
+                }
+            }
+            Message::GalleryWheel(lines) => self.scroll_with_wheel(lines),
+            Message::ScrollFrame(now) => self.animate_scroll(now),
+            Message::DirectGalleryScroll => {
+                self.wheel_motion = None;
+                Task::none()
             }
             Message::Thumbnails(revision, result) => {
                 self.loading_thumbnails = false;
@@ -318,7 +413,11 @@ impl Gallery {
             }
             Message::Select(path) => self.apply(path, false),
             Message::Random => {
-                let mut choices = self.matches();
+                let mut choices: Vec<_> = self
+                    .matched
+                    .iter()
+                    .map(|&index| &self.files[index])
+                    .collect();
                 choices.retain(|file| !matches!(self.thumbnails.get(&file.path), Some(None)));
                 if choices.len() > 1 {
                     choices.retain(|file| Some(&file.path) != self.current.wallpaper.as_ref());
@@ -399,15 +498,15 @@ impl Gallery {
         });
     }
 
-    fn matches(&self) -> Vec<&Wallpaper> {
-        let query = self.query.trim().to_lowercase();
-        self.files
-            .iter()
-            .filter(|file| file.search_name.contains(&query))
-            .collect()
-    }
-
     fn reset_grid(&mut self) -> Task<Message> {
+        let query = self.query.trim().to_lowercase();
+        self.matched = self
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(index, file)| file.search_name.contains(&query).then_some(index))
+            .collect();
+        self.wheel_motion = None;
         self.viewport.offset_y = 0.0;
         self.thumbnails.clear();
         self.grid_revision += 1;
@@ -428,13 +527,12 @@ impl Gallery {
             return Task::none();
         }
 
-        let matches = self.matches();
-        let grid = self.viewport.window(matches.len());
+        let grid = self.viewport.window(self.matched.len());
         let first = grid.rows.start * grid.columns;
-        let after_last = (grid.rows.end * grid.columns).min(matches.len());
-        let nearby: Vec<_> = matches[first..after_last]
+        let after_last = (grid.rows.end * grid.columns).min(self.matched.len());
+        let nearby: Vec<_> = self.matched[first..after_last]
             .iter()
-            .map(|file| file.path.clone())
+            .map(|&index| self.files[index].path.clone())
             .collect();
         // A gallery may have thousands of images. Keep decoded thumbnails near
         // the viewport, regardless of how far the user has scrolled.
@@ -591,7 +689,6 @@ impl Gallery {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let matches = self.matches();
         let folder_busy = self.choosing_folder || self.scanning;
         let toolbar = row![
             button("Folder…")
@@ -634,11 +731,13 @@ impl Gallery {
             button("Random")
                 .padding([7, 12])
                 .style(style::tonal)
-                .on_press_maybe((!self.applying && !matches.is_empty()).then_some(Message::Random)),
+                .on_press_maybe(
+                    (!self.applying && !self.matched.is_empty()).then_some(Message::Random)
+                ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let content = self.grid(&matches);
+        let content = self.grid();
         let selection = if self.applying {
             "Applying wallpaper…".into()
         } else if let Some(wallpaper) = &self.current.wallpaper {
@@ -691,8 +790,8 @@ impl Gallery {
         .into()
     }
 
-    fn grid<'a>(&'a self, matches: &[&'a Wallpaper]) -> Element<'a, Message> {
-        if matches.is_empty() {
+    fn grid(&self) -> Element<'_, Message> {
+        if self.matched.is_empty() {
             let message = if self.scanning {
                 "Scanning wallpaper folder…"
             } else if self.folder.is_none() {
@@ -707,7 +806,7 @@ impl Gallery {
                 .into();
         }
 
-        let grid = self.viewport.window(matches.len());
+        let grid = self.viewport.window(self.matched.len());
         // Fixed row heights preserve the full scroll range while only nearby
         // rows have widgets and image handles.
         let padding = |rows| Space::new().height(GRID_PADDING + rows as f32 * ROW_PITCH);
@@ -715,10 +814,10 @@ impl Gallery {
             std::iter::once(((0, self.grid_revision), padding(grid.rows.start).into()))
                 .chain(grid.rows.clone().map(|index| {
                     let first = index * grid.columns;
-                    let after_last = (first + grid.columns).min(matches.len());
-                    let tiles = matches[first..after_last]
+                    let after_last = (first + grid.columns).min(self.matched.len());
+                    let tiles = self.matched[first..after_last]
                         .iter()
-                        .map(|file| self.tile(file));
+                        .map(|&item| self.tile(&self.files[item]));
                     let row = row(tiles).height(ROW_PITCH).spacing(GRID_GAP);
                     ((index + 1, self.grid_revision), row.into())
                 }))
@@ -729,7 +828,7 @@ impl Gallery {
         )
         .width(Fill)
         .padding([0.0, GRID_PADDING]);
-        sensor(
+        sensor(smooth_wheel(
             scrollable(content)
                 .id(Id::new("gallery"))
                 .direction(scrollable::Direction::Vertical(
@@ -738,7 +837,11 @@ impl Gallery {
                 .on_scroll(|viewport| Message::GalleryScrolled(viewport.absolute_offset().y))
                 .width(Fill)
                 .height(Fill),
-        )
+            Message::GalleryWheel,
+            self.wheel_motion
+                .is_some()
+                .then_some(|| Message::DirectGalleryScroll),
+        ))
         .on_resize(Message::GalleryResized)
         .into()
     }
@@ -855,6 +958,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wheel_animation_approaches_target_and_reverses_without_a_jump() {
+        let now = Instant::now();
+        let mut motion = WheelMotion {
+            position: 100.0,
+            target: 100.0,
+            updated: now,
+        };
+        motion.redirect(WHEEL_STEP, 300.0);
+        assert!(!motion.advance(now + Duration::from_millis(16), 300.0));
+        let first_frame = motion.position;
+        assert!(first_frame > 100.0 && first_frame < 160.0);
+        motion.redirect(-WHEEL_STEP, 300.0);
+        assert_eq!(motion.position, first_frame);
+        assert!(motion.target < first_frame);
+        assert!(motion.advance(now + Duration::from_millis(220), 300.0));
+        assert_eq!(motion.position, motion.target);
+    }
+
+    #[test]
     fn scroll_window_moves_through_large_libraries_with_bounded_rows() {
         let size = Size::new(1000.0, 510.0);
         let top = GalleryViewport {
@@ -904,18 +1026,20 @@ mod tests {
             ..Gallery::default()
         };
         gallery.sort_files();
+        let _ = gallery.reset_grid();
         let names: Vec<_> = gallery
-            .matches()
-            .into_iter()
-            .map(|file| file.name.as_str())
+            .matched
+            .iter()
+            .map(|&item| gallery.files[item].name.as_str())
             .collect();
         assert_eq!(names, ["Lake.jpeg", "Snow.PNG"]);
 
         gallery.query = " SNOW ".into();
+        let _ = gallery.reset_grid();
         let names: Vec<_> = gallery
-            .matches()
-            .into_iter()
-            .map(|file| file.name.as_str())
+            .matched
+            .iter()
+            .map(|&item| gallery.files[item].name.as_str())
             .collect();
         assert_eq!(names, ["Snow.PNG"]);
         Ok(())
