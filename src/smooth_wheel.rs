@@ -8,8 +8,10 @@ use iced::{
     widget::scrollable::AbsoluteOffset,
     window,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_FRAME_DELTA: Duration = Duration::from_millis(32);
 const WHEEL_STEP: f32 = 60.0;
 const SCROLL_TIME_CONSTANT: f32 = 0.038;
 
@@ -50,7 +52,11 @@ impl WheelMotion {
     }
 
     fn advance(&mut self, now: Instant, limit: f32) -> bool {
-        let dt = now.saturating_duration_since(self.updated).as_secs_f32();
+        // Resume with an eased step if rendering missed several frames.
+        let dt = now
+            .saturating_duration_since(self.updated)
+            .min(MAX_FRAME_DELTA)
+            .as_secs_f32();
         self.updated = now;
         self.target = self.target.min(limit);
         self.position = self.position.min(limit);
@@ -212,7 +218,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SmoothWheel<'_, Message> {
                         },
                     );
                     if state.motion.is_some() {
-                        shell.request_redraw();
+                        shell.request_redraw_at(now + FRAME_INTERVAL);
                     }
                 }
                 Event::Mouse(
@@ -300,7 +306,6 @@ impl<Message> Widget<Message, Theme, Renderer> for SmoothWheel<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn wheel_animation_approaches_target_and_reverses_without_a_jump() {
@@ -317,7 +322,14 @@ mod tests {
         motion.redirect(-WHEEL_STEP, 300.0);
         assert_eq!(motion.position, first_frame);
         assert!(motion.target < first_frame);
-        assert!(motion.advance(now + Duration::from_millis(220), 300.0));
+        assert!(!motion.advance(now + Duration::from_millis(220), 300.0));
+        assert!(motion.position < first_frame && motion.position > motion.target);
+        for frame in 1..=16 {
+            motion.advance(
+                now + Duration::from_millis(220) + FRAME_INTERVAL * frame,
+                300.0,
+            );
+        }
         assert_eq!(motion.position, motion.target);
     }
 }
