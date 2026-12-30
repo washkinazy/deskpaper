@@ -1,16 +1,17 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt, fs,
+    ops::Range,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, ensure};
 use iced::{
-    Alignment, Color, Element, Fill, Size, Task, Theme, font,
+    Alignment, Color, Element, Fill, Pixels, Settings, Size, Task, Theme, font,
     widget::{
-        Id, button, column, container, image, operation, pick_list, row, scrollable, slider, text,
-        text_input, tooltip,
+        Id, Space, button, column, container, image, keyed_column, operation, pick_list, row,
+        scrollable, sensor, slider, text, text_input, tooltip,
     },
     window,
 };
@@ -23,11 +24,66 @@ use crate::{
 };
 
 const APP_ID: &str = "veil";
-const PAGE_SIZE: usize = 36;
+const TEXT_SIZE: Pixels = Pixels(13.0);
 const THUMBNAIL_BATCH: usize = 4;
 const MAX_DIRECTORY_ENTRIES: usize = 20_000;
 const THUMBNAIL_WIDTH: u32 = 216;
 const THUMBNAIL_HEIGHT: u32 = 122;
+const TILE_WIDTH: f32 = THUMBNAIL_WIDTH as f32 + 12.0;
+const TILE_HEIGHT: f32 = 156.0;
+const GRID_PADDING: f32 = 12.0;
+const GRID_GAP: f32 = 12.0;
+const ROW_PITCH: f32 = TILE_HEIGHT + GRID_GAP;
+const OVERSCAN_ROWS: usize = 2;
+
+struct GalleryViewport {
+    size: Size,
+    offset_y: f32,
+}
+
+impl Default for GalleryViewport {
+    fn default() -> Self {
+        Self {
+            size: Size::new(988.0, 510.0),
+            offset_y: 0.0,
+        }
+    }
+}
+
+struct GridWindow {
+    columns: usize,
+    row_count: usize,
+    rows: Range<usize>,
+    first_visible: usize,
+}
+
+impl GalleryViewport {
+    fn window(&self, count: usize) -> GridWindow {
+        let available_width = (self.size.width - 2.0 * GRID_PADDING).max(0.0);
+        let columns = (((available_width + GRID_GAP) / (TILE_WIDTH + GRID_GAP)) as usize).max(1);
+        let row_count = count.div_ceil(columns);
+        let content_height = row_count as f32 * ROW_PITCH + 2.0 * GRID_PADDING;
+        let offset = self
+            .offset_y
+            .min((content_height - self.size.height).max(0.0));
+        let first_visible =
+            (((offset - GRID_PADDING).max(0.0) / ROW_PITCH) as usize).min(row_count);
+        let end_visible =
+            ((offset + self.size.height - GRID_PADDING).max(0.0) / ROW_PITCH).ceil() as usize;
+        let rows = first_visible.saturating_sub(OVERSCAN_ROWS)
+            ..end_visible
+                .max(first_visible)
+                .saturating_add(OVERSCAN_ROWS)
+                .min(row_count);
+
+        GridWindow {
+            columns,
+            row_count,
+            rows,
+            first_visible,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Wallpaper {
@@ -76,7 +132,8 @@ enum Message {
     Refresh,
     Search(String),
     Sort(Sort),
-    Page(usize),
+    GalleryResized(Size),
+    GalleryScrolled(f32),
     Thumbnails(usize, Outcome<Thumbnails>),
     Select(PathBuf),
     Random,
@@ -104,7 +161,7 @@ struct Gallery {
     files: Vec<Wallpaper>,
     query: String,
     sort: Sort,
-    page: usize,
+    viewport: GalleryViewport,
     thumbnails: HashMap<PathBuf, Option<image::Handle>>,
     loading_thumbnails: bool,
     grid_revision: usize,
@@ -119,6 +176,10 @@ pub fn run() -> Result<()> {
     iced::application(move || Gallery::open(&path), Gallery::update, Gallery::view)
         .title("Veil")
         .theme(style::theme())
+        .settings(Settings {
+            default_text_size: TEXT_SIZE,
+            ..Settings::default()
+        })
         .window(window::Settings {
             size: Size::new(1020.0, 720.0),
             min_size: Some(Size::new(520.0, 340.0)),
@@ -211,7 +272,6 @@ impl Gallery {
                         self.status = library.warning;
                         self.files = library.files;
                         self.sort_files();
-                        self.page = 0;
                         self.reset_grid()
                     }
                     Err(error) => {
@@ -228,18 +288,23 @@ impl Gallery {
             }
             Message::Search(query) => {
                 self.query = query;
-                self.page = 0;
                 self.reset_grid()
             }
             Message::Sort(sort) => {
                 self.sort = sort;
                 self.sort_files();
-                self.page = 0;
                 self.reset_grid()
             }
-            Message::Page(page) => {
-                self.page = page;
-                self.reset_grid()
+            Message::GalleryResized(size) => {
+                self.viewport.size = size;
+                self.load_thumbnails()
+            }
+            Message::GalleryScrolled(offset_y) => {
+                if self.viewport.offset_y == offset_y {
+                    return Task::none();
+                }
+                self.viewport.offset_y = offset_y;
+                self.load_thumbnails()
             }
             Message::Thumbnails(revision, result) => {
                 self.loading_thumbnails = false;
@@ -343,6 +408,7 @@ impl Gallery {
     }
 
     fn reset_grid(&mut self) -> Task<Message> {
+        self.viewport.offset_y = 0.0;
         self.thumbnails.clear();
         self.grid_revision += 1;
         Task::batch([
@@ -358,17 +424,36 @@ impl Gallery {
     }
 
     fn load_thumbnails(&mut self) -> Task<Message> {
-        if self.loading_thumbnails || self.scanning {
+        if self.scanning {
             return Task::none();
         }
-        let paths: Vec<_> = self
-            .matches()
-            .into_iter()
-            .skip(self.page * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .filter(|file| !self.thumbnails.contains_key(&file.path))
-            .take(THUMBNAIL_BATCH)
+
+        let matches = self.matches();
+        let grid = self.viewport.window(matches.len());
+        let first = grid.rows.start * grid.columns;
+        let after_last = (grid.rows.end * grid.columns).min(matches.len());
+        let nearby: Vec<_> = matches[first..after_last]
+            .iter()
             .map(|file| file.path.clone())
+            .collect();
+        // A gallery may have thousands of images. Keep decoded thumbnails near
+        // the viewport, regardless of how far the user has scrolled.
+        let cached_paths: HashSet<_> = nearby.iter().collect();
+        self.thumbnails
+            .retain(|path, _| cached_paths.contains(path));
+        if self.loading_thumbnails {
+            return Task::none();
+        }
+
+        let visible_start =
+            ((grid.first_visible - grid.rows.start) * grid.columns).min(nearby.len());
+        let (before, from_visible) = nearby.split_at(visible_start);
+        let paths: Vec<_> = from_visible
+            .iter()
+            .chain(before)
+            .filter(|path| !self.thumbnails.contains_key(*path))
+            .take(THUMBNAIL_BATCH)
+            .cloned()
             .collect();
         if paths.is_empty() {
             return Task::none();
@@ -443,7 +528,7 @@ impl Gallery {
                     })
             });
         let controls = row![
-            text("Scaling").size(14).color(style::SECONDARY),
+            text("Scaling").color(style::SECONDARY),
             pick_list(Scale::ALL, Some(self.scale), Message::ScaleChanged)
                 .style(style::select)
                 .menu_style(style::choices)
@@ -469,7 +554,6 @@ impl Gallery {
             let channels = row(color.into_iter().enumerate().map(|(index, value)| {
                 column![
                     text(format!("{}  {value}", ["Red", "Green", "Blue"][index]))
-                        .size(12)
                         .color(style::SECONDARY),
                     slider(0.0..=255.0, f32::from(value), move |value| {
                         Message::BackgroundChannel(index, value as u8)
@@ -483,7 +567,7 @@ impl Gallery {
             .spacing(12)
             .width(Fill);
             let hex = row![
-                text("Hex").size(14).color(style::SECONDARY),
+                text("Hex").color(style::SECONDARY),
                 text_input("#RRGGBB", &self.background_hex)
                     .style(style::input)
                     .padding([8, 10])
@@ -494,11 +578,7 @@ impl Gallery {
             .align_y(Alignment::Center);
             let mut picker = column![row![channels, hex].spacing(12).align_y(Alignment::Center)];
             if !valid_color {
-                picker = picker.push(
-                    text("Enter a color as #RRGGBB.")
-                        .size(12)
-                        .color(style::ERROR),
-                );
+                picker = picker.push(text("Enter a color as #RRGGBB.").color(style::ERROR));
             }
             layout = layout.push(
                 container(picker.spacing(4))
@@ -541,7 +621,6 @@ impl Gallery {
                     |folder| folder.display().to_string(),
                 ))
                 .wrapping(text::Wrapping::None)
-                .size(13)
                 .color(style::SECONDARY),
             )
             .clip(true)
@@ -560,7 +639,6 @@ impl Gallery {
         .spacing(8)
         .align_y(Alignment::Center);
         let content = self.grid(&matches);
-        let pages = matches.len().div_ceil(PAGE_SIZE);
         let selection = if self.applying {
             "Applying wallpaper…".into()
         } else if let Some(wallpaper) = &self.current.wallpaper {
@@ -568,11 +646,10 @@ impl Gallery {
         } else {
             "No wallpaper applied".into()
         };
-        let mut footer = row![
+        let footer = row![
             container(
                 text(selection)
                     .wrapping(text::Wrapping::None)
-                    .size(13)
                     .color(style::SECONDARY)
             )
             .clip(true)
@@ -580,29 +657,7 @@ impl Gallery {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        if pages > 1 {
-            footer = footer
-                .push(
-                    button("Previous")
-                        .padding([7, 12])
-                        .style(style::quiet)
-                        .on_press_maybe((self.page > 0).then(|| Message::Page(self.page - 1))),
-                )
-                .push(
-                    text(format!("{} / {pages}", self.page + 1))
-                        .size(13)
-                        .color(style::SECONDARY),
-                )
-                .push(
-                    button("Next")
-                        .padding([7, 12])
-                        .style(style::quiet)
-                        .on_press_maybe(
-                            (self.page + 1 < pages).then(|| Message::Page(self.page + 1)),
-                        ),
-                );
-        }
-        footer = footer.push(
+        let footer = footer.push(
             button("Close")
                 .padding([7, 12])
                 .style(style::quiet)
@@ -616,7 +671,7 @@ impl Gallery {
 
         let mut bottom = column![self.appearance_controls(), footer].spacing(8);
         if let Some(status) = &self.status {
-            bottom = bottom.push(text(status).size(13).color(style::SECONDARY));
+            bottom = bottom.push(text(status).color(style::SECONDARY));
         }
         let bottom = container(bottom)
             .padding(12)
@@ -652,22 +707,39 @@ impl Gallery {
                 .into();
         }
 
-        let tiles = matches
-            .iter()
-            .skip(self.page * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .map(|file| self.tile(file));
-        scrollable(
-            row(tiles)
-                .width(Fill)
-                .spacing(14)
-                .padding(14)
-                .wrap()
-                .align_x(Alignment::Center),
+        let grid = self.viewport.window(matches.len());
+        // Fixed row heights preserve the full scroll range while only nearby
+        // rows have widgets and image handles.
+        let padding = |rows| Space::new().height(GRID_PADDING + rows as f32 * ROW_PITCH);
+        let content = keyed_column(
+            std::iter::once(((0, self.grid_revision), padding(grid.rows.start).into()))
+                .chain(grid.rows.clone().map(|index| {
+                    let first = index * grid.columns;
+                    let after_last = (first + grid.columns).min(matches.len());
+                    let tiles = matches[first..after_last]
+                        .iter()
+                        .map(|file| self.tile(file));
+                    let row = row(tiles).height(ROW_PITCH).spacing(GRID_GAP);
+                    ((index + 1, self.grid_revision), row.into())
+                }))
+                .chain(std::iter::once((
+                    (usize::MAX, self.grid_revision),
+                    padding(grid.row_count - grid.rows.end).into(),
+                ))),
         )
-        .id(Id::new("gallery"))
         .width(Fill)
-        .height(Fill)
+        .padding([0.0, GRID_PADDING]);
+        sensor(
+            scrollable(content)
+                .id(Id::new("gallery"))
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(8).scroller_width(6),
+                ))
+                .on_scroll(|viewport| Message::GalleryScrolled(viewport.absolute_offset().y))
+                .width(Fill)
+                .height(Fill),
+        )
+        .on_resize(Message::GalleryResized)
         .into()
     }
 
@@ -677,13 +749,13 @@ impl Gallery {
             Some(Some(handle)) => image(handle.clone())
                 .width(Fill)
                 .height(Fill)
-                .border_radius(10.0)
+                .border_radius(5.0)
                 .into(),
-            Some(None) => container(text("Preview unavailable").size(13).color(style::SECONDARY))
+            Some(None) => container(text("Preview unavailable").color(style::SECONDARY))
                 .center(Fill)
                 .style(style::inset)
                 .into(),
-            None => container(text("Loading…").size(13).color(style::SECONDARY))
+            None => container(text("Loading…").color(style::SECONDARY))
                 .center(Fill)
                 .style(style::inset)
                 .into(),
@@ -695,7 +767,6 @@ impl Gallery {
                 .clip(true),
             container(
                 text(&file.name)
-                    .size(13)
                     .font(if current {
                         iced::Font {
                             weight: font::Weight::Bold,
@@ -709,13 +780,15 @@ impl Gallery {
             .clip(true)
             .width(THUMBNAIL_WIDTH as f32),
         ]
-        .spacing(8);
+        .spacing(6);
         tooltip(
             button(card)
-                .padding(8)
+                .width(TILE_WIDTH)
+                .height(TILE_HEIGHT)
+                .padding(6)
                 .style(move |_, status| style::thumbnail(current, status))
                 .on_press_maybe((!self.applying).then(|| Message::Select(file.path.clone()))),
-            container(text(&file.name).size(13))
+            container(text(&file.name))
                 .padding([6, 10])
                 .style(style::inset),
             tooltip::Position::Top,
@@ -780,6 +853,43 @@ fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_window_moves_through_large_libraries_with_bounded_rows() {
+        let size = Size::new(1000.0, 510.0);
+        let top = GalleryViewport {
+            size,
+            offset_y: 0.0,
+        }
+        .window(MAX_DIRECTORY_ENTRIES);
+        assert_eq!(top.columns, 4);
+        assert_eq!(top.row_count, 5000);
+        assert_eq!(top.rows.start, 0);
+        assert!(top.rows.len() < 10);
+
+        let later = GalleryViewport {
+            size,
+            offset_y: 100.0 * ROW_PITCH + GRID_PADDING,
+        }
+        .window(MAX_DIRECTORY_ENTRIES);
+        assert_eq!(later.first_visible, 100);
+        assert_eq!(later.rows.start, 98);
+        assert!(later.rows.len() < 10);
+
+        let bottom = GalleryViewport {
+            size,
+            offset_y: f32::MAX,
+        }
+        .window(101);
+        assert_eq!(bottom.rows.end, 26);
+        assert!(bottom.rows.start < bottom.first_visible);
+        let short = GalleryViewport {
+            size,
+            offset_y: ROW_PITCH * 5.0,
+        }
+        .window(2);
+        assert_eq!(short.rows, 0..1);
+    }
 
     #[test]
     fn scans_and_filters_supported_files_case_insensitively() -> Result<()> {

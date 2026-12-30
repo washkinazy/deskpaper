@@ -6,7 +6,8 @@ wallpaper renderer.
 ## Wallpaper gallery
 
 Run `veil` or open **Veil** from the application launcher. Choose a wallpaper
-folder to see its PNG and JPEG images. The gallery remembers that folder.
+folder and scroll through its PNG and JPEG images. The gallery remembers that
+folder.
 Search by filename, sort by name or modification date, and use **Refresh** to
 rescan after adding or replacing images. **Random** applies an image from the
 current search results. Clicking a thumbnail applies it immediately and

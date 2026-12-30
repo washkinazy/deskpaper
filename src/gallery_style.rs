@@ -46,13 +46,13 @@ fn border(color: Color, width: f32, radius: f32) -> Border {
 pub fn section(_: &Theme) -> container::Style {
     container::Style::default()
         .background(SURFACE)
-        .border(border(OUTLINE, 1.0, 16.0))
+        .border(border(OUTLINE, 1.0, 8.0))
 }
 
 pub fn inset(_: &Theme) -> container::Style {
     container::Style::default()
         .background(PAGE)
-        .border(border(OUTLINE, 1.0, 12.0))
+        .border(border(OUTLINE, 1.0, 6.0))
 }
 
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
@@ -89,7 +89,7 @@ fn control(background: Color, text_color: Color) -> button::Style {
     button::Style {
         background: Some(background.into()),
         text_color,
-        border: border(Color::TRANSPARENT, 0.0, 20.0),
+        border: border(Color::TRANSPARENT, 0.0, 6.0),
         ..button::Style::default()
     }
 }
@@ -107,7 +107,7 @@ pub fn thumbnail(selected: bool, status: button::Status) -> button::Style {
     button::Style {
         background: Some(background.into()),
         text_color: if selected { ACCENT } else { TEXT },
-        border: border(outline, width, 16.0),
+        border: border(outline, width, 8.0),
         ..button::Style::default()
     }
 }
@@ -120,7 +120,7 @@ pub fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
     };
     text_input::Style {
         background: PAGE.into(),
-        border: border(outline, width, 12.0),
+        border: border(outline, width, 6.0),
         icon: SECONDARY,
         placeholder: SECONDARY,
         value: if status == text_input::Status::Disabled {
@@ -143,14 +143,14 @@ pub fn select(_: &Theme, status: pick_list::Status) -> pick_list::Style {
         placeholder_color: SECONDARY,
         handle_color: SECONDARY,
         background: PAGE.into(),
-        border: border(outline, width, 12.0),
+        border: border(outline, width, 6.0),
     }
 }
 
 pub fn choices(_: &Theme) -> menu::Style {
     menu::Style {
         background: TONAL.into(),
-        border: border(OUTLINE, 1.0, 12.0),
+        border: border(OUTLINE, 1.0, 6.0),
         text_color: TEXT,
         selected_text_color: TEXT,
         selected_background: SELECTED.into(),
