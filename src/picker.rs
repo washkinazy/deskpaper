@@ -1,24 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
-use ashpd::desktop::{
-    ResponseError,
-    file_chooser::{FileFilter, SelectedFiles},
-};
+use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use url::Url;
 
-pub async fn choose() -> Result<Option<PathBuf>> {
+pub async fn choose_folder(current: Option<&Path>) -> Result<Option<PathBuf>> {
     let request = SelectedFiles::open_file()
-        .title("Choose wallpaper")
-        .accept_label("Set Wallpaper")
-        .filter(
-            FileFilter::new("PNG and JPEG images")
-                .mimetype("image/png")
-                .mimetype("image/jpeg"),
-        )
+        .title("Choose wallpaper folder")
+        .accept_label("Open Folder")
+        .directory(true)
+        .current_folder::<&Path>(current.filter(|path| path.is_dir()))?
         .send()
         .await
-        .context("open the desktop file chooser")?;
+        .context("open the desktop folder chooser")?;
     match request.response() {
         Ok(files) => files
             .uris()
@@ -26,10 +20,10 @@ pub async fn choose() -> Result<Option<PathBuf>> {
             .map(|uri| {
                 Url::parse(uri.as_str())?
                     .to_file_path()
-                    .map_err(|()| anyhow!("choose a local image file"))
+                    .map_err(|()| anyhow!("choose a local folder"))
             })
             .transpose(),
         Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
-        Err(err) => Err(err).context("choose wallpaper"),
+        Err(err) => Err(err).context("choose wallpaper folder"),
     }
 }

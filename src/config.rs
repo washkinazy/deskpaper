@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAX_CONFIG_SIZE: u64 = 64 * 1024;
 
@@ -26,14 +26,20 @@ pub fn path() -> Result<PathBuf> {
     Ok(home.join("veil/config.toml"))
 }
 
-pub fn load(path: &Path) -> Result<Config> {
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GalleryConfig {
+    pub folder: Option<PathBuf>,
+}
+
+pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
         .open(path)
     {
         Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(err) => return Err(err).with_context(|| format!("open {}", path.display())),
     };
     ensure!(
@@ -52,9 +58,16 @@ pub fn load(path: &Path) -> Result<Config> {
 }
 
 pub fn save(path: &Path, wallpaper: PathBuf) -> Result<()> {
-    let text = toml::to_string(&Config {
-        wallpaper: Some(wallpaper),
-    })?;
+    write(
+        path,
+        &Config {
+            wallpaper: Some(wallpaper),
+        },
+    )
+}
+
+pub fn write(path: &Path, config: &impl Serialize) -> Result<()> {
+    let text = toml::to_string(config)?;
     let parent = path.parent().context("configuration path has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -73,10 +86,10 @@ mod tests {
     fn saves_and_reloads_a_wallpaper_path() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("veil/config.toml");
-        assert_eq!(load(&path)?, Config::default());
+        assert_eq!(load::<Config>(&path)?, Config::default());
         let wallpaper = PathBuf::from("/tmp/wallpapers/Snow \"day\".png");
         save(&path, wallpaper.clone())?;
-        assert_eq!(load(&path)?.wallpaper, Some(wallpaper));
+        assert_eq!(load::<Config>(&path)?.wallpaper, Some(wallpaper));
         Ok(())
     }
 }

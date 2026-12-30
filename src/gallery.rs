@@ -1,0 +1,630 @@
+use std::{
+    collections::HashMap,
+    fmt, fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use anyhow::{Context, Result, ensure};
+use iced::{
+    Alignment, Element, Fill, Size, Task, Theme, font,
+    widget::{
+        Id, button, column, container, image, operation, pick_list, row, scrollable, text,
+        text_input, tooltip,
+    },
+    window,
+};
+
+use crate::{
+    config::{self, Config, GalleryConfig},
+    picker,
+    session::{self, Session},
+    wallpaper,
+};
+
+const APP_ID: &str = "dev.washkinazy.Veil";
+const PAGE_SIZE: usize = 36;
+const THUMBNAIL_BATCH: usize = 4;
+const MAX_DIRECTORY_ENTRIES: usize = 20_000;
+const THUMBNAIL_WIDTH: u32 = 216;
+const THUMBNAIL_HEIGHT: u32 = 122;
+
+#[derive(Clone, Debug)]
+struct Wallpaper {
+    path: PathBuf,
+    name: String,
+    search_name: String,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug)]
+struct Library {
+    folder: PathBuf,
+    files: Vec<Wallpaper>,
+    warning: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sort {
+    #[default]
+    Name,
+    ReverseName,
+    Newest,
+    Oldest,
+}
+
+impl Sort {
+    const ALL: [Self; 4] = [Self::Name, Self::ReverseName, Self::Newest, Self::Oldest];
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Name => "Name A–Z",
+            Self::ReverseName => "Name Z–A",
+            Self::Newest => "Newest first",
+            Self::Oldest => "Oldest first",
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Message {
+    ChooseFolder,
+    FolderChosen(Outcome<Option<PathBuf>>),
+    Scanned(Outcome<Library>),
+    Refresh,
+    Search(String),
+    Sort(Sort),
+    Page(usize),
+    Thumbnails(usize, Outcome<Thumbnails>),
+    Select(PathBuf),
+    Random,
+    Applied(Outcome<PathBuf>),
+    Close,
+}
+
+type Outcome<T> = std::result::Result<T, String>;
+type Thumbnails = Vec<(PathBuf, Option<image::Handle>)>;
+
+#[derive(Default)]
+struct Gallery {
+    preferences: PathBuf,
+    folder: Option<PathBuf>,
+    current: Option<PathBuf>,
+    files: Vec<Wallpaper>,
+    query: String,
+    sort: Sort,
+    page: usize,
+    thumbnails: HashMap<PathBuf, Option<image::Handle>>,
+    loading_thumbnails: bool,
+    grid_revision: usize,
+    choosing_folder: bool,
+    scanning: bool,
+    applying: bool,
+    status: Option<String>,
+}
+
+pub fn run() -> Result<()> {
+    let path = config::path()?;
+    iced::application(move || Gallery::open(&path), Gallery::update, Gallery::view)
+        .title("Veil")
+        .theme(Theme::Nord)
+        .window(window::Settings {
+            size: Size::new(1020.0, 720.0),
+            min_size: Some(Size::new(520.0, 340.0)),
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: APP_ID.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .run()
+        .context("open Veil")
+}
+
+impl Gallery {
+    fn open(path: &Path) -> (Self, Task<Message>) {
+        let preferences = path.with_file_name("gallery.toml");
+        let wallpaper = config::load::<Config>(path);
+        let gallery = config::load::<GalleryConfig>(&preferences);
+        let status = wallpaper.as_ref().err().or_else(|| gallery.as_ref().err());
+        let status = status.map(|error| format!("{error:#}"));
+        let current = wallpaper.ok().and_then(|config| config.wallpaper);
+        let folder = gallery.ok().and_then(|config| config.folder).or_else(|| {
+            current
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+        });
+        let mut app = Self {
+            preferences,
+            current,
+            folder: folder.clone(),
+            status,
+            ..Self::default()
+        };
+        let task = folder.map_or_else(Task::none, |folder| app.scan(folder, false));
+        (app, task)
+    }
+
+    fn scan(&mut self, folder: PathBuf, remember: bool) -> Task<Message> {
+        self.scanning = true;
+        let preferences = self.preferences.clone();
+        Task::perform(
+            background(move || {
+                let mut library = scan_folder(folder)?;
+                if remember {
+                    let config = GalleryConfig {
+                        folder: Some(library.folder.clone()),
+                    };
+                    library.warning = config::write(&preferences, &config)
+                        .err()
+                        .map(|error| format!("Could not remember folder. {error:#}"));
+                }
+                Ok(library)
+            }),
+            Message::Scanned,
+        )
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::ChooseFolder => {
+                self.choosing_folder = true;
+                let folder = self.folder.clone();
+                Task::perform(
+                    async move {
+                        picker::choose_folder(folder.as_deref())
+                            .await
+                            .map_err(|error| format!("{error:#}"))
+                    },
+                    Message::FolderChosen,
+                )
+            }
+            Message::FolderChosen(result) => {
+                self.choosing_folder = false;
+                match result {
+                    Ok(Some(folder)) => self.scan(folder, true),
+                    Ok(None) => Task::none(),
+                    Err(error) => self.show_error(error),
+                }
+            }
+            Message::Scanned(result) => {
+                self.scanning = false;
+                match result {
+                    Ok(library) => {
+                        self.folder = Some(library.folder);
+                        self.status = library.warning;
+                        self.files = library.files;
+                        self.sort_files();
+                        self.page = 0;
+                        self.reset_grid()
+                    }
+                    Err(error) => {
+                        self.status = Some(error);
+                        self.load_thumbnails()
+                    }
+                }
+            }
+            Message::Refresh => {
+                let Some(folder) = self.folder.clone() else {
+                    return Task::none();
+                };
+                self.scan(folder, false)
+            }
+            Message::Search(query) => {
+                self.query = query;
+                self.page = 0;
+                self.reset_grid()
+            }
+            Message::Sort(sort) => {
+                self.sort = sort;
+                self.sort_files();
+                self.page = 0;
+                self.reset_grid()
+            }
+            Message::Page(page) => {
+                self.page = page;
+                self.reset_grid()
+            }
+            Message::Thumbnails(revision, result) => {
+                self.loading_thumbnails = false;
+                if revision == self.grid_revision {
+                    match result {
+                        Ok(loaded) => self.thumbnails.extend(loaded),
+                        Err(error) => return self.show_error(error),
+                    }
+                }
+                self.load_thumbnails()
+            }
+            Message::Select(path) => self.apply(path),
+            Message::Random => {
+                let mut choices = self.matches();
+                choices.retain(|file| !matches!(self.thumbnails.get(&file.path), Some(None)));
+                if choices.len() > 1 {
+                    choices.retain(|file| Some(&file.path) != self.current.as_ref());
+                }
+                let chosen = fastrand::choice(choices).map(|file| file.path.clone());
+                chosen.map_or_else(Task::none, |path| self.apply(path))
+            }
+            Message::Applied(result) => {
+                self.applying = false;
+                match result {
+                    Ok(path) => {
+                        self.current = Some(path);
+                        self.status = None;
+                        Task::none()
+                    }
+                    Err(error) => self.show_error(error),
+                }
+            }
+            Message::Close => iced::exit(),
+        }
+    }
+
+    fn show_error(&mut self, error: String) -> Task<Message> {
+        self.status = Some(error);
+        Task::none()
+    }
+
+    fn sort_files(&mut self) {
+        self.files.sort_unstable_by(|first, second| {
+            let by_name = || {
+                first
+                    .search_name
+                    .cmp(&second.search_name)
+                    .then_with(|| first.path.cmp(&second.path))
+            };
+            match self.sort {
+                Sort::Name => by_name(),
+                Sort::ReverseName => by_name().reverse(),
+                Sort::Newest => second.modified.cmp(&first.modified).then_with(by_name),
+                Sort::Oldest => first.modified.cmp(&second.modified).then_with(by_name),
+            }
+        });
+    }
+
+    fn matches(&self) -> Vec<&Wallpaper> {
+        let query = self.query.trim().to_lowercase();
+        self.files
+            .iter()
+            .filter(|file| file.search_name.contains(&query))
+            .collect()
+    }
+
+    fn reset_grid(&mut self) -> Task<Message> {
+        self.thumbnails.clear();
+        self.grid_revision += 1;
+        Task::batch([
+            operation::scroll_to(
+                Id::new("gallery"),
+                scrollable::AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(0.0),
+                },
+            ),
+            self.load_thumbnails(),
+        ])
+    }
+
+    fn load_thumbnails(&mut self) -> Task<Message> {
+        if self.loading_thumbnails || self.scanning {
+            return Task::none();
+        }
+        let paths: Vec<_> = self
+            .matches()
+            .into_iter()
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .filter(|file| !self.thumbnails.contains_key(&file.path))
+            .take(THUMBNAIL_BATCH)
+            .map(|file| file.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return Task::none();
+        }
+        self.loading_thumbnails = true;
+        let revision = self.grid_revision;
+        Task::perform(
+            background(move || {
+                Ok(paths
+                    .into_iter()
+                    .map(|path| {
+                        let preview = wallpaper::load(&path)
+                            .and_then(|source| {
+                                wallpaper::fill(&source, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+                            })
+                            .ok()
+                            .map(|preview| {
+                                image::Handle::from_rgba(
+                                    THUMBNAIL_WIDTH,
+                                    THUMBNAIL_HEIGHT,
+                                    preview.into_raw(),
+                                )
+                            });
+                        (path, preview)
+                    })
+                    .collect())
+            }),
+            move |result| Message::Thumbnails(revision, result),
+        )
+    }
+
+    fn apply(&mut self, path: PathBuf) -> Task<Message> {
+        if self.applying {
+            return Task::none();
+        }
+        self.applying = true;
+        Task::perform(
+            background(move || {
+                let session = Session::current()?;
+                session::request(session.start()?, Some(&path))?;
+                Ok(path)
+            }),
+            Message::Applied,
+        )
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let matches = self.matches();
+        let folder_busy = self.choosing_folder || self.scanning;
+        let toolbar = row![
+            button("Folder…")
+                .style(button::secondary)
+                .on_press_maybe((!folder_busy).then_some(Message::ChooseFolder)),
+            text_input("Search wallpapers", &self.query)
+                .on_input(Message::Search)
+                .width(Fill),
+            button("Clear")
+                .style(button::secondary)
+                .on_press_maybe((!self.query.is_empty()).then(|| Message::Search(String::new()))),
+            pick_list(Sort::ALL, Some(self.sort), Message::Sort),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let library = row![
+            container(
+                text(self.folder.as_ref().map_or_else(
+                    || "No wallpaper folder selected".into(),
+                    |folder| folder.display().to_string(),
+                ))
+                .wrapping(text::Wrapping::None)
+                .size(14),
+            )
+            .clip(true)
+            .width(Fill),
+            button("Refresh").style(button::secondary).on_press_maybe(
+                (!folder_busy && self.folder.is_some()).then_some(Message::Refresh)
+            ),
+            button("Random")
+                .style(button::secondary)
+                .on_press_maybe((!self.applying && !matches.is_empty()).then_some(Message::Random)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let content = self.grid(&matches);
+        let pages = matches.len().div_ceil(PAGE_SIZE);
+        let selection = if self.applying {
+            "Applying wallpaper…".into()
+        } else if let Some(wallpaper) = &self.current {
+            format!("Current · {}", file_name(wallpaper))
+        } else {
+            "No wallpaper applied".into()
+        };
+        let mut footer = row![
+            container(text(selection).wrapping(text::Wrapping::None).size(14))
+                .clip(true)
+                .width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if pages > 1 {
+            footer =
+                footer
+                    .push(
+                        button("Previous")
+                            .style(button::secondary)
+                            .on_press_maybe((self.page > 0).then(|| Message::Page(self.page - 1))),
+                    )
+                    .push(text(format!("{} / {pages}", self.page + 1)).size(14))
+                    .push(button("Next").style(button::secondary).on_press_maybe(
+                        (self.page + 1 < pages).then(|| Message::Page(self.page + 1)),
+                    ));
+        }
+        footer = footer.push(
+            button("Close")
+                .style(button::secondary)
+                .on_press(Message::Close),
+        );
+
+        let mut layout = column![
+            toolbar,
+            library,
+            container(content)
+                .width(Fill)
+                .height(Fill)
+                .style(container::rounded_box),
+            footer,
+        ]
+        .spacing(12)
+        .padding(16);
+        if let Some(status) = &self.status {
+            layout = layout.push(text(status).size(14));
+        }
+        layout.into()
+    }
+
+    fn grid<'a>(&'a self, matches: &[&'a Wallpaper]) -> Element<'a, Message> {
+        if matches.is_empty() {
+            let message = if self.scanning {
+                "Scanning wallpaper folder…"
+            } else if self.folder.is_none() {
+                "Choose a folder to browse your wallpapers."
+            } else if self.files.is_empty() {
+                "No PNG or JPEG wallpapers found in this folder."
+            } else {
+                "No wallpapers match your search."
+            };
+            return container(text(message)).center(Fill).into();
+        }
+
+        let tiles = matches
+            .iter()
+            .skip(self.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .map(|file| self.tile(file));
+        scrollable(
+            row(tiles)
+                .width(Fill)
+                .spacing(12)
+                .padding(12)
+                .wrap()
+                .align_x(Alignment::Center),
+        )
+        .id(Id::new("gallery"))
+        .width(Fill)
+        .height(Fill)
+        .into()
+    }
+
+    fn tile<'a>(&'a self, file: &'a Wallpaper) -> Element<'a, Message> {
+        let current = self.current.as_ref() == Some(&file.path);
+        let preview: Element<'_, _> = match self.thumbnails.get(&file.path) {
+            Some(Some(handle)) => image(handle.clone()).width(Fill).height(Fill).into(),
+            Some(None) => container(text("Preview unavailable").size(13))
+                .center(Fill)
+                .into(),
+            None => container(text("Loading…").size(13)).center(Fill).into(),
+        };
+        let card = column![
+            container(preview)
+                .width(THUMBNAIL_WIDTH as f32)
+                .height(THUMBNAIL_HEIGHT as f32)
+                .clip(true)
+                .style(container::rounded_box),
+            container(
+                text(&file.name)
+                    .size(13)
+                    .font(if current {
+                        iced::Font {
+                            weight: font::Weight::Bold,
+                            ..iced::Font::DEFAULT
+                        }
+                    } else {
+                        iced::Font::DEFAULT
+                    })
+                    .wrapping(text::Wrapping::None),
+            )
+            .clip(true)
+            .width(THUMBNAIL_WIDTH as f32),
+        ]
+        .spacing(6);
+        tooltip(
+            button(card)
+                .padding(6)
+                .style(move |theme, status| {
+                    let mut style = button::secondary(theme, status);
+                    if current {
+                        style.border.color = theme.palette().primary;
+                        style.border.width = 2.0;
+                    }
+                    style
+                })
+                .on_press_maybe((!self.applying).then(|| Message::Select(file.path.clone()))),
+            container(text(&file.name).size(13))
+                .padding(6)
+                .style(container::rounded_box),
+            tooltip::Position::Top,
+        )
+        .into()
+    }
+}
+
+async fn background<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Outcome<T> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("Veil background task failed. {error}"))?
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn scan_folder(folder: PathBuf) -> Result<Library> {
+    let entries = fs::read_dir(&folder).with_context(|| format!("Open {}", folder.display()))?;
+    let mut files = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        ensure!(
+            index < MAX_DIRECTORY_ENTRIES,
+            "Choose a folder with at most {MAX_DIRECTORY_ENTRIES} entries"
+        );
+        let path = entry?.path();
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if !extension.is_some_and(|extension| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|item| extension.eq_ignore_ascii_case(item))
+        }) {
+            continue;
+        }
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || path.to_str().is_none() {
+            continue;
+        }
+        let name = file_name(&path).into_owned();
+        files.push(Wallpaper {
+            path,
+            search_name: name.to_lowercase(),
+            name,
+            modified: metadata.modified().ok(),
+        });
+    }
+    Ok(Library {
+        folder,
+        files,
+        warning: None,
+    })
+}
+
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_and_filters_supported_files_case_insensitively() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        for name in ["Snow.PNG", "Lake.jpeg", "Snow.txt"] {
+            fs::write(directory.path().join(name), [])?;
+        }
+        fs::create_dir(directory.path().join("Alpine.jpg"))?;
+        let library = scan_folder(directory.path().to_path_buf())?;
+        let mut gallery = Gallery {
+            files: library.files,
+            ..Gallery::default()
+        };
+        gallery.sort_files();
+        let names: Vec<_> = gallery
+            .matches()
+            .into_iter()
+            .map(|file| file.name.as_str())
+            .collect();
+        assert_eq!(names, ["Lake.jpeg", "Snow.PNG"]);
+
+        gallery.query = " SNOW ".into();
+        let names: Vec<_> = gallery
+            .matches()
+            .into_iter()
+            .map(|file| file.name.as_str())
+            .collect();
+        assert_eq!(names, ["Snow.PNG"]);
+        Ok(())
+    }
+}

@@ -99,7 +99,7 @@ impl Renderer {
     fn update(&mut self, selection: Option<PathBuf>) -> Result<()> {
         let path = match &selection {
             Some(path) => Some(path.clone()),
-            None => config::load(&self.config_path)?.wallpaper,
+            None => config::load::<config::Config>(&self.config_path)?.wallpaper,
         };
         let Some(path) = path else { return Ok(()) };
         ensure!(path.is_absolute(), "wallpaper path must be absolute");

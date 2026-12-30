@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod gallery;
 mod picker;
 mod renderer;
 mod session;
@@ -13,22 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use session::Session;
 
 fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("start the file chooser runtime")?;
-            if let Some(wallpaper) = runtime.block_on(picker::choose())? {
-                let session = Session::current()?;
-                session::request(session.start()?, Some(&wallpaper))?;
-            }
-        }
+        [] => gallery::run()?,
         [arg] if arg == "restore" => {
             let session = Session::current()?;
             if let Some(instance) = session.claim()? {
@@ -49,7 +41,7 @@ fn run() -> Result<()> {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!(
-                "Usage: veil [restore]\n\nWithout an argument, Veil opens the wallpaper chooser.\nrestore  Load saved wallpaper and keep the renderer running."
+                "Usage: veil [restore]\n\nWithout an argument, Veil opens the wallpaper gallery.\nrestore  Load saved wallpaper and keep the renderer running."
             );
         }
         [arg] if arg == "--version" || arg == "-V" => {
