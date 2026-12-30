@@ -334,6 +334,20 @@ pub fn run() -> Result<()> {
         .context("start Veil's background workers")?;
     glib::set_prgname(Some("veil"));
     gtk::init().context("open the GTK display")?;
+    let display = gdk::Display::default().context("get the GTK display")?;
+    let corners = gtk::CssProvider::new();
+    corners.load_from_data(
+        ".veil-controls > button,
+         .veil-controls > dropdown > button,
+         .veil-controls > colorbutton > button {
+             border-radius: 4px;
+         }",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &corners,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
     let application = gtk::Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
@@ -453,19 +467,19 @@ impl Picker {
             }
         });
 
-        let toolbar = horizontal();
+        let toolbar = controls_row();
         toolbar.append(&self.folder);
         toolbar.append(&self.search);
         toolbar.append(&self.clear);
         toolbar.append(&self.sort);
 
-        let library = horizontal();
+        let library = controls_row();
         self.folder_label.set_hexpand(true);
         library.append(&self.folder_label);
         library.append(&self.refresh);
         library.append(&self.random);
 
-        let appearance = horizontal();
+        let appearance = controls_row();
         let scale_label = gtk::Label::new(Some("Scaling"));
         let color_label = gtk::Label::new(Some("Background"));
         appearance.append(&scale_label);
@@ -475,7 +489,7 @@ impl Picker {
         appearance.append(&self.apply);
         self.apply.add_css_class("suggested-action");
 
-        let footer = horizontal();
+        let footer = controls_row();
         self.current.set_hexpand(true);
         footer.append(&self.current);
         let close = gtk::Button::with_label("Close");
@@ -811,9 +825,10 @@ impl Picker {
     }
 }
 
-fn horizontal() -> gtk::Box {
+fn controls_row() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_valign(gtk::Align::Center);
+    row.add_css_class("veil-controls");
     row
 }
 
