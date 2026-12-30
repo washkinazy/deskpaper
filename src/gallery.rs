@@ -3,12 +3,12 @@ use std::{
     fmt, fs,
     ops::Range,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, ensure};
 use iced::{
-    Alignment, Color, Element, Fill, Pixels, Settings, Size, Subscription, Task, Theme, font, time,
+    Alignment, Color, Element, Fill, Pixels, Settings, Size, Task, Theme, font,
     widget::{
         Id, Space, button, column, container, image, keyed_column, operation, pick_list, row,
         scrollable, sensor, slider, text, text_input, tooltip,
@@ -36,39 +36,6 @@ const GRID_PADDING: f32 = 12.0;
 const GRID_GAP: f32 = 12.0;
 const ROW_PITCH: f32 = TILE_HEIGHT + GRID_GAP;
 const OVERSCAN_ROWS: usize = 2;
-const WHEEL_STEP: f32 = 60.0;
-const SCROLL_TIME_CONSTANT: f32 = 0.038;
-
-struct WheelMotion {
-    position: f32,
-    target: f32,
-    updated: Instant,
-}
-
-impl WheelMotion {
-    fn redirect(&mut self, distance: f32, limit: f32) {
-        if (self.target - self.position) * distance < 0.0 {
-            self.target = self.position;
-        }
-        self.target = (self.target + distance).clamp(0.0, limit);
-    }
-
-    fn advance(&mut self, now: Instant, limit: f32) -> bool {
-        let dt = now.saturating_duration_since(self.updated).as_secs_f32();
-        self.updated = now;
-        self.target = self.target.min(limit);
-        self.position = self.position.min(limit);
-        let fraction = 1.0 - (-dt / SCROLL_TIME_CONSTANT).exp();
-        self.position += (self.target - self.position) * fraction;
-        if (self.target - self.position).abs() < 0.5 {
-            self.position = self.target;
-            true
-        } else {
-            false
-        }
-    }
-}
-
 struct GalleryViewport {
     size: Size,
     offset_y: f32,
@@ -88,7 +55,6 @@ struct GridWindow {
     row_count: usize,
     rows: Range<usize>,
     first_visible: usize,
-    max_offset: f32,
 }
 
 impl GalleryViewport {
@@ -114,7 +80,6 @@ impl GalleryViewport {
             row_count,
             rows,
             first_visible,
-            max_offset,
         }
     }
 }
@@ -168,9 +133,6 @@ enum Message {
     Sort(Sort),
     GalleryResized(Size),
     GalleryScrolled(f32),
-    GalleryWheel(f32),
-    ScrollFrame(Instant),
-    DirectGalleryScroll,
     Thumbnails(usize, Outcome<Thumbnails>),
     Select(PathBuf),
     Random,
@@ -200,7 +162,6 @@ struct Gallery {
     query: String,
     sort: Sort,
     viewport: GalleryViewport,
-    wheel_motion: Option<WheelMotion>,
     thumbnails: HashMap<PathBuf, Option<image::Handle>>,
     loading_thumbnails: bool,
     grid_revision: usize,
@@ -214,7 +175,6 @@ pub fn run() -> Result<()> {
     let path = config::path()?;
     iced::application(move || Gallery::open(&path), Gallery::update, Gallery::view)
         .title("Veil")
-        .subscription(Gallery::subscription)
         .theme(style::theme())
         .settings(Settings {
             default_text_size: TEXT_SIZE,
@@ -260,51 +220,6 @@ impl Gallery {
         };
         let task = folder.map_or_else(Task::none, |folder| app.scan(folder, false));
         (app, task)
-    }
-
-    fn subscription(&self) -> Subscription<Message> {
-        if self.wheel_motion.is_some() {
-            time::every(Duration::from_millis(16)).map(Message::ScrollFrame)
-        } else {
-            Subscription::none()
-        }
-    }
-
-    fn scroll_with_wheel(&mut self, lines: f32) -> Task<Message> {
-        if !lines.is_finite() {
-            return Task::none();
-        }
-        let limit = self.viewport.window(self.matched.len()).max_offset;
-        let position = self.viewport.offset_y.min(limit);
-        let motion = self.wheel_motion.get_or_insert_with(|| WheelMotion {
-            position,
-            target: position,
-            updated: Instant::now(),
-        });
-        motion.redirect(-lines * WHEEL_STEP, limit);
-        if motion.position == motion.target {
-            self.wheel_motion = None;
-        }
-        Task::none()
-    }
-
-    fn animate_scroll(&mut self, now: Instant) -> Task<Message> {
-        let limit = self.viewport.window(self.matched.len()).max_offset;
-        let Some(motion) = &mut self.wheel_motion else {
-            return Task::none();
-        };
-        let settled = motion.advance(now, limit);
-        let offset = motion.position;
-        if settled {
-            self.wheel_motion = None;
-        }
-        operation::scroll_to(
-            Id::new("gallery"),
-            scrollable::AbsoluteOffset {
-                x: None,
-                y: Some(offset),
-            },
-        )
     }
 
     fn scan(&mut self, folder: PathBuf, remember: bool) -> Task<Message> {
@@ -394,12 +309,6 @@ impl Gallery {
                 } else {
                     self.load_thumbnails()
                 }
-            }
-            Message::GalleryWheel(lines) => self.scroll_with_wheel(lines),
-            Message::ScrollFrame(now) => self.animate_scroll(now),
-            Message::DirectGalleryScroll => {
-                self.wheel_motion = None;
-                Task::none()
             }
             Message::Thumbnails(revision, result) => {
                 self.loading_thumbnails = false;
@@ -506,7 +415,6 @@ impl Gallery {
             .enumerate()
             .filter_map(|(index, file)| file.search_name.contains(&query).then_some(index))
             .collect();
-        self.wheel_motion = None;
         self.viewport.offset_y = 0.0;
         self.thumbnails.clear();
         self.grid_revision += 1;
@@ -837,10 +745,7 @@ impl Gallery {
                 .on_scroll(|viewport| Message::GalleryScrolled(viewport.absolute_offset().y))
                 .width(Fill)
                 .height(Fill),
-            Message::GalleryWheel,
-            self.wheel_motion
-                .is_some()
-                .then_some(|| Message::DirectGalleryScroll),
+            self.grid_revision,
         ))
         .on_resize(Message::GalleryResized)
         .into()
@@ -956,25 +861,6 @@ fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wheel_animation_approaches_target_and_reverses_without_a_jump() {
-        let now = Instant::now();
-        let mut motion = WheelMotion {
-            position: 100.0,
-            target: 100.0,
-            updated: now,
-        };
-        motion.redirect(WHEEL_STEP, 300.0);
-        assert!(!motion.advance(now + Duration::from_millis(16), 300.0));
-        let first_frame = motion.position;
-        assert!(first_frame > 100.0 && first_frame < 160.0);
-        motion.redirect(-WHEEL_STEP, 300.0);
-        assert_eq!(motion.position, first_frame);
-        assert!(motion.target < first_frame);
-        assert!(motion.advance(now + Duration::from_millis(220), 300.0));
-        assert_eq!(motion.position, motion.target);
-    }
 
     #[test]
     fn scroll_window_moves_through_large_libraries_with_bounded_rows() {
