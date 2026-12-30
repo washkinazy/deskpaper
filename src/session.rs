@@ -23,6 +23,7 @@ use crate::config::Config;
 
 // Legacy selections are absolute paths. The prefix cannot be confused with one.
 const APPLY_PREFIX: &str = "veil-config\n";
+const SETTINGS_PREFIX: &str = "veil-settings\n";
 const MAX_MESSAGE: u64 = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -124,6 +125,7 @@ pub enum Update {
     Restore,
     Select(PathBuf),
     Apply(Config),
+    ApplySettings(Config),
 }
 
 pub struct Request {
@@ -184,6 +186,8 @@ fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<
     );
     let update = if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
         Update::Apply(toml::from_str(config).context("read wallpaper settings")?)
+    } else if let Some(config) = message.strip_prefix(SETTINGS_PREFIX) {
+        Update::ApplySettings(toml::from_str(config).context("read wallpaper settings")?)
     } else if message.is_empty() {
         Update::Restore
     } else {
@@ -202,8 +206,13 @@ pub fn restore(stream: UnixStream) -> Result<()> {
     request(stream, "")
 }
 
-pub fn apply(stream: UnixStream, config: &Config) -> Result<()> {
-    let message = format!("{APPLY_PREFIX}{}", toml::to_string(config)?);
+pub fn apply(stream: UnixStream, config: &Config, settings_only: bool) -> Result<()> {
+    let prefix = if settings_only {
+        SETTINGS_PREFIX
+    } else {
+        APPLY_PREFIX
+    };
+    let message = format!("{prefix}{}", toml::to_string(config)?);
     request(stream, &message)
 }
 

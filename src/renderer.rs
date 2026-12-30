@@ -110,6 +110,15 @@ impl Renderer {
                 ..config::load::<Config>(&self.config_path)?
             },
             Update::Apply(selection) => selection,
+            Update::ApplySettings(selection) => {
+                ensure!(
+                    self.wallpaper
+                        .as_ref()
+                        .is_some_and(|current| current.config.wallpaper == selection.wallpaper),
+                    "the current wallpaper changed. Reopen Veil to edit its settings"
+                );
+                selection
+            }
         };
         let Some(path) = &selection.wallpaper else {
             ensure!(!save, "choose a wallpaper before applying its settings");
@@ -176,11 +185,10 @@ fn make_buffer(pool: &mut SlotPool, output: &Output, wallpaper: &Wallpaper) -> R
         )
         .context("allocate a Wayland wallpaper buffer")?;
     for (dst, src) in canvas.as_chunks_mut::<4>().0.iter_mut().zip(image.pixels()) {
-        let [r, g, b, a] = src.0;
-        let alpha = u16::from(a);
+        let alpha = u16::from(src[3]);
         let [r, g, b] = std::array::from_fn(|index| {
-            ((u16::from([r, g, b][index]) * alpha + u16::from(background[index]) * (255 - alpha))
-                / 255) as u8
+            ((u16::from(src[index]) * alpha + u16::from(background[index]) * (255 - alpha)) / 255)
+                as u8
         });
         *dst = u32::from_be_bytes([0xff, r, g, b]).to_ne_bytes();
     }

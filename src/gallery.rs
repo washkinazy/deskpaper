@@ -251,7 +251,7 @@ impl Gallery {
                 }
                 self.load_thumbnails()
             }
-            Message::Select(path) => self.apply(path),
+            Message::Select(path) => self.apply(path, false),
             Message::Random => {
                 let mut choices = self.matches();
                 choices.retain(|file| !matches!(self.thumbnails.get(&file.path), Some(None)));
@@ -259,7 +259,7 @@ impl Gallery {
                     choices.retain(|file| Some(&file.path) != self.current.wallpaper.as_ref());
                 }
                 let chosen = fastrand::choice(choices).map(|file| file.path.clone());
-                chosen.map_or_else(Task::none, |path| self.apply(path))
+                chosen.map_or_else(Task::none, |path| self.apply(path, false))
             }
             Message::ScaleChanged(scale) => {
                 if !self.applying {
@@ -291,7 +291,7 @@ impl Gallery {
             }
             Message::ApplySettings => {
                 if let Some(path) = self.current.wallpaper.clone() {
-                    self.apply(path)
+                    self.apply(path, true)
                 } else {
                     Task::none()
                 }
@@ -400,7 +400,7 @@ impl Gallery {
         )
     }
 
-    fn apply(&mut self, path: PathBuf) -> Task<Message> {
+    fn apply(&mut self, path: PathBuf, settings_only: bool) -> Task<Message> {
         if self.applying {
             return Task::none();
         }
@@ -416,7 +416,7 @@ impl Gallery {
         Task::perform(
             background(move || {
                 let session = Session::current()?;
-                session::apply(session.start()?, &config)?;
+                session::apply(session.start()?, &config, settings_only)?;
                 Ok(config)
             }),
             Message::Applied,
