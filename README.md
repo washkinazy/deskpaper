@@ -3,7 +3,7 @@
 Veil is a Wayland wallpaper manager with an Iced gallery and a built-in
 wallpaper renderer.
 
-## Veil 0.1.0
+## Wallpaper gallery
 
 Run `veil` or open **Veil** from the application launcher. Choose a wallpaper
 folder to see its PNG and JPEG images. The gallery remembers that folder.
@@ -12,9 +12,20 @@ rescan after adding or replacing images. **Random** applies an image from the
 current search results. Clicking a thumbnail applies it immediately and
 highlights the current wallpaper.
 
-Veil displays one center-cropped image across all outputs using Wayland
-background layer surfaces. It saves the selection to
-`${XDG_CONFIG_HOME:-$HOME/.config}/veil/config.toml` after loading it successfully.
+Use **Scaling** to choose how Veil lays out the same image on each display.
+
+- **Crop** fills the display and trims the outer edges as needed. This is the default.
+- **Fit** preserves the full image and its aspect ratio.
+- **Center** keeps the image at its original pixel size and clips any overflow.
+
+Use **Background…** to choose the color for uncovered areas and transparent
+pixels. Enter a `#RRGGBB` value or adjust the color sliders. **Apply settings**
+updates the current wallpaper. Choosing a thumbnail or **Random** applies the
+selected options with the new image.
+
+Veil saves the wallpaper, scaling, and background color in
+`${XDG_CONFIG_HOME:-$HOME/.config}/veil/config.toml` after a successful apply.
+Existing configurations with just a wallpaper path use Crop and black.
 The gallery stores its folder in `gallery.toml` in the same directory. If no
 folder is saved, the gallery opens the current wallpaper's folder when available.
 

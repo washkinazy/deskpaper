@@ -7,16 +7,16 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use iced::{
-    Alignment, Element, Fill, Size, Task, Theme, font,
+    Alignment, Color, Element, Fill, Size, Task, Theme, font,
     widget::{
-        Id, button, column, container, image, operation, pick_list, row, scrollable, text,
+        Id, button, column, container, image, operation, pick_list, row, scrollable, slider, text,
         text_input, tooltip,
     },
     window,
 };
 
 use crate::{
-    config::{self, Config, GalleryConfig},
+    config::{self, BackgroundColor, Config, GalleryConfig, Scale},
     picker,
     session::{self, Session},
     wallpaper,
@@ -80,7 +80,12 @@ enum Message {
     Thumbnails(usize, Outcome<Thumbnails>),
     Select(PathBuf),
     Random,
-    Applied(Outcome<PathBuf>),
+    ScaleChanged(Scale),
+    ToggleColorPicker,
+    BackgroundHex(String),
+    BackgroundChannel(usize, u8),
+    ApplySettings,
+    Applied(Outcome<Config>),
     Close,
 }
 
@@ -91,7 +96,11 @@ type Thumbnails = Vec<(PathBuf, Option<image::Handle>)>;
 struct Gallery {
     preferences: PathBuf,
     folder: Option<PathBuf>,
-    current: Option<PathBuf>,
+    current: Config,
+    scale: Scale,
+    background: BackgroundColor,
+    background_hex: String,
+    color_picker_open: bool,
     files: Vec<Wallpaper>,
     query: String,
     sort: Sort,
@@ -130,15 +139,19 @@ impl Gallery {
         let gallery = config::load::<GalleryConfig>(&preferences);
         let status = wallpaper.as_ref().err().or_else(|| gallery.as_ref().err());
         let status = status.map(|error| format!("{error:#}"));
-        let current = wallpaper.ok().and_then(|config| config.wallpaper);
+        let current = wallpaper.unwrap_or_default();
         let folder = gallery.ok().and_then(|config| config.folder).or_else(|| {
             current
+                .wallpaper
                 .as_deref()
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
         });
         let mut app = Self {
             preferences,
+            scale: current.scale,
+            background: current.background,
+            background_hex: current.background.to_string(),
             current,
             folder: folder.clone(),
             status,
@@ -243,16 +256,52 @@ impl Gallery {
                 let mut choices = self.matches();
                 choices.retain(|file| !matches!(self.thumbnails.get(&file.path), Some(None)));
                 if choices.len() > 1 {
-                    choices.retain(|file| Some(&file.path) != self.current.as_ref());
+                    choices.retain(|file| Some(&file.path) != self.current.wallpaper.as_ref());
                 }
                 let chosen = fastrand::choice(choices).map(|file| file.path.clone());
                 chosen.map_or_else(Task::none, |path| self.apply(path))
             }
+            Message::ScaleChanged(scale) => {
+                if !self.applying {
+                    self.scale = scale;
+                }
+                Task::none()
+            }
+            Message::ToggleColorPicker => {
+                self.color_picker_open = !self.color_picker_open;
+                Task::none()
+            }
+            Message::BackgroundHex(value) => {
+                if !self.applying {
+                    if let Ok(color) = value.parse() {
+                        self.background = color;
+                    }
+                    self.background_hex = value;
+                }
+                Task::none()
+            }
+            Message::BackgroundChannel(channel, value) => {
+                if !self.applying {
+                    let mut rgb = self.background.rgb();
+                    rgb[channel] = value;
+                    self.background = BackgroundColor::from_rgb(rgb);
+                    self.background_hex = self.background.to_string();
+                }
+                Task::none()
+            }
+            Message::ApplySettings => {
+                if let Some(path) = self.current.wallpaper.clone() {
+                    self.apply(path)
+                } else {
+                    Task::none()
+                }
+            }
             Message::Applied(result) => {
                 self.applying = false;
                 match result {
-                    Ok(path) => {
-                        self.current = Some(path);
+                    Ok(config) => {
+                        self.background_hex = config.background.to_string();
+                        self.current = config;
                         self.status = None;
                         Task::none()
                     }
@@ -355,15 +404,94 @@ impl Gallery {
         if self.applying {
             return Task::none();
         }
+        let Ok(color) = self.background_hex.parse() else {
+            return self.show_error("Enter the background color as #RRGGBB.".into());
+        };
+        let config = Config {
+            wallpaper: Some(path),
+            scale: self.scale,
+            background: color,
+        };
         self.applying = true;
         Task::perform(
             background(move || {
                 let session = Session::current()?;
-                session::request(session.start()?, Some(&path))?;
-                Ok(path)
+                session::apply(session.start()?, &config)?;
+                Ok(config)
             }),
             Message::Applied,
         )
+    }
+
+    fn appearance_controls(&self) -> Element<'_, Message> {
+        let valid_color = self.background_hex.parse::<BackgroundColor>().is_ok();
+        let can_apply = !self.applying
+            && valid_color
+            && self.current.wallpaper.is_some()
+            && (self.current.scale != self.scale || self.current.background != self.background);
+        let color = self.background.rgb();
+        let swatch = container(text(""))
+            .width(16)
+            .height(16)
+            .style(move |theme: &Theme| {
+                container::Style::default()
+                    .background(Color::from_rgb8(color[0], color[1], color[2]))
+                    .border(iced::Border {
+                        color: theme.extended_palette().background.strong.color,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    })
+            });
+        let controls = row![
+            text("Scaling").size(14),
+            pick_list(Scale::ALL, Some(self.scale), Message::ScaleChanged),
+            button(
+                row![swatch, text("Background…")]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+            )
+            .style(button::secondary)
+            .on_press(Message::ToggleColorPicker),
+            button("Apply settings").on_press_maybe(can_apply.then_some(Message::ApplySettings)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut layout = column![controls].spacing(8);
+        if self.color_picker_open {
+            let channels = row(color.into_iter().enumerate().map(|(index, value)| {
+                column![
+                    text(format!("{}  {value}", ["Red", "Green", "Blue"][index])).size(12),
+                    slider(0.0..=255.0, f32::from(value), move |value| {
+                        Message::BackgroundChannel(index, value as u8)
+                    }),
+                ]
+                .spacing(4)
+                .width(Fill)
+                .into()
+            }))
+            .spacing(12)
+            .width(Fill);
+            let hex = row![
+                text("Hex").size(14),
+                text_input("#RRGGBB", &self.background_hex)
+                    .on_input_maybe((!self.applying).then_some(Message::BackgroundHex))
+                    .width(115),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            let mut picker = column![row![channels, hex].spacing(12).align_y(Alignment::Center)];
+            if !valid_color {
+                picker = picker.push(text("Enter a color as #RRGGBB.").size(12));
+            }
+            layout = layout.push(
+                container(picker.spacing(4))
+                    .style(container::rounded_box)
+                    .width(Fill)
+                    .padding(8),
+            );
+        }
+        layout.into()
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -407,7 +535,7 @@ impl Gallery {
         let pages = matches.len().div_ceil(PAGE_SIZE);
         let selection = if self.applying {
             "Applying wallpaper…".into()
-        } else if let Some(wallpaper) = &self.current {
+        } else if let Some(wallpaper) = &self.current.wallpaper {
             format!("Current · {}", file_name(wallpaper))
         } else {
             "No wallpaper applied".into()
@@ -445,6 +573,7 @@ impl Gallery {
                 .width(Fill)
                 .height(Fill)
                 .style(container::rounded_box),
+            self.appearance_controls(),
             footer,
         ]
         .spacing(12)
@@ -489,7 +618,7 @@ impl Gallery {
     }
 
     fn tile<'a>(&'a self, file: &'a Wallpaper) -> Element<'a, Message> {
-        let current = self.current.as_ref() == Some(&file.path);
+        let current = self.current.wallpaper.as_ref() == Some(&file.path);
         let preview: Element<'_, _> = match self.thumbnails.get(&file.path) {
             Some(Some(handle)) => image(handle.clone()).width(Fill).height(Fill).into(),
             Some(None) => container(text("Preview unavailable").size(13))
