@@ -17,7 +17,7 @@ use iced::{
 
 use crate::{
     config::{self, BackgroundColor, Config, GalleryConfig, Scale},
-    picker,
+    gallery_style as style, picker,
     session::{self, Session},
     wallpaper,
 };
@@ -118,7 +118,7 @@ pub fn run() -> Result<()> {
     let path = config::path()?;
     iced::application(move || Gallery::open(&path), Gallery::update, Gallery::view)
         .title("Veil")
-        .theme(Theme::Nord)
+        .theme(style::theme())
         .window(window::Settings {
             size: Size::new(1020.0, 720.0),
             min_size: Some(Size::new(520.0, 340.0)),
@@ -437,22 +437,29 @@ impl Gallery {
                 container::Style::default()
                     .background(Color::from_rgb8(color[0], color[1], color[2]))
                     .border(iced::Border {
-                        color: theme.extended_palette().background.strong.color,
+                        color: theme.palette().text.scale_alpha(0.35),
                         width: 1.0,
                         radius: 3.0.into(),
                     })
             });
         let controls = row![
-            text("Scaling").size(14),
-            pick_list(Scale::ALL, Some(self.scale), Message::ScaleChanged),
+            text("Scaling").size(14).color(style::SECONDARY),
+            pick_list(Scale::ALL, Some(self.scale), Message::ScaleChanged)
+                .style(style::select)
+                .menu_style(style::choices)
+                .padding([8, 12]),
             button(
                 row![swatch, text("Background…")]
                     .spacing(6)
                     .align_y(Alignment::Center)
             )
-            .style(button::secondary)
+            .padding([8, 14])
+            .style(style::tonal)
             .on_press(Message::ToggleColorPicker),
-            button("Apply settings").on_press_maybe(can_apply.then_some(Message::ApplySettings)),
+            button("Apply settings")
+                .padding([8, 14])
+                .style(style::primary)
+                .on_press_maybe(can_apply.then_some(Message::ApplySettings)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -461,10 +468,13 @@ impl Gallery {
         if self.color_picker_open {
             let channels = row(color.into_iter().enumerate().map(|(index, value)| {
                 column![
-                    text(format!("{}  {value}", ["Red", "Green", "Blue"][index])).size(12),
+                    text(format!("{}  {value}", ["Red", "Green", "Blue"][index]))
+                        .size(12)
+                        .color(style::SECONDARY),
                     slider(0.0..=255.0, f32::from(value), move |value| {
                         Message::BackgroundChannel(index, value as u8)
-                    }),
+                    })
+                    .style(style::channel),
                 ]
                 .spacing(4)
                 .width(Fill)
@@ -473,8 +483,10 @@ impl Gallery {
             .spacing(12)
             .width(Fill);
             let hex = row![
-                text("Hex").size(14),
+                text("Hex").size(14).color(style::SECONDARY),
                 text_input("#RRGGBB", &self.background_hex)
+                    .style(style::input)
+                    .padding([8, 10])
                     .on_input_maybe((!self.applying).then_some(Message::BackgroundHex))
                     .width(115),
             ]
@@ -482,13 +494,17 @@ impl Gallery {
             .align_y(Alignment::Center);
             let mut picker = column![row![channels, hex].spacing(12).align_y(Alignment::Center)];
             if !valid_color {
-                picker = picker.push(text("Enter a color as #RRGGBB.").size(12));
+                picker = picker.push(
+                    text("Enter a color as #RRGGBB.")
+                        .size(12)
+                        .color(style::ERROR),
+                );
             }
             layout = layout.push(
                 container(picker.spacing(4))
-                    .style(container::rounded_box)
+                    .style(style::inset)
                     .width(Fill)
-                    .padding(8),
+                    .padding(12),
             );
         }
         layout.into()
@@ -499,15 +515,22 @@ impl Gallery {
         let folder_busy = self.choosing_folder || self.scanning;
         let toolbar = row![
             button("Folder…")
-                .style(button::secondary)
+                .padding([9, 16])
+                .style(style::primary)
                 .on_press_maybe((!folder_busy).then_some(Message::ChooseFolder)),
             text_input("Search wallpapers", &self.query)
+                .padding([9, 12])
+                .style(style::input)
                 .on_input(Message::Search)
                 .width(Fill),
             button("Clear")
-                .style(button::secondary)
+                .padding([9, 12])
+                .style(style::quiet)
                 .on_press_maybe((!self.query.is_empty()).then(|| Message::Search(String::new()))),
-            pick_list(Sort::ALL, Some(self.sort), Message::Sort),
+            pick_list(Sort::ALL, Some(self.sort), Message::Sort)
+                .style(style::select)
+                .menu_style(style::choices)
+                .padding([9, 12]),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -518,15 +541,20 @@ impl Gallery {
                     |folder| folder.display().to_string(),
                 ))
                 .wrapping(text::Wrapping::None)
-                .size(14),
+                .size(13)
+                .color(style::SECONDARY),
             )
             .clip(true)
             .width(Fill),
-            button("Refresh").style(button::secondary).on_press_maybe(
-                (!folder_busy && self.folder.is_some()).then_some(Message::Refresh)
-            ),
+            button("Refresh")
+                .padding([7, 12])
+                .style(style::quiet)
+                .on_press_maybe(
+                    (!folder_busy && self.folder.is_some()).then_some(Message::Refresh)
+                ),
             button("Random")
-                .style(button::secondary)
+                .padding([7, 12])
+                .style(style::tonal)
                 .on_press_maybe((!self.applying && !matches.is_empty()).then_some(Message::Random)),
         ]
         .spacing(8)
@@ -541,47 +569,71 @@ impl Gallery {
             "No wallpaper applied".into()
         };
         let mut footer = row![
-            container(text(selection).wrapping(text::Wrapping::None).size(14))
-                .clip(true)
-                .width(Fill),
+            container(
+                text(selection)
+                    .wrapping(text::Wrapping::None)
+                    .size(13)
+                    .color(style::SECONDARY)
+            )
+            .clip(true)
+            .width(Fill),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         if pages > 1 {
-            footer =
-                footer
-                    .push(
-                        button("Previous")
-                            .style(button::secondary)
-                            .on_press_maybe((self.page > 0).then(|| Message::Page(self.page - 1))),
-                    )
-                    .push(text(format!("{} / {pages}", self.page + 1)).size(14))
-                    .push(button("Next").style(button::secondary).on_press_maybe(
-                        (self.page + 1 < pages).then(|| Message::Page(self.page + 1)),
-                    ));
+            footer = footer
+                .push(
+                    button("Previous")
+                        .padding([7, 12])
+                        .style(style::quiet)
+                        .on_press_maybe((self.page > 0).then(|| Message::Page(self.page - 1))),
+                )
+                .push(
+                    text(format!("{} / {pages}", self.page + 1))
+                        .size(13)
+                        .color(style::SECONDARY),
+                )
+                .push(
+                    button("Next")
+                        .padding([7, 12])
+                        .style(style::quiet)
+                        .on_press_maybe(
+                            (self.page + 1 < pages).then(|| Message::Page(self.page + 1)),
+                        ),
+                );
         }
         footer = footer.push(
             button("Close")
-                .style(button::secondary)
+                .padding([7, 12])
+                .style(style::quiet)
                 .on_press(Message::Close),
         );
 
-        let mut layout = column![
-            toolbar,
-            library,
+        let top = container(column![toolbar, library].spacing(8))
+            .padding(12)
+            .width(Fill)
+            .style(style::section);
+
+        let mut bottom = column![self.appearance_controls(), footer].spacing(8);
+        if let Some(status) = &self.status {
+            bottom = bottom.push(text(status).size(13).color(style::SECONDARY));
+        }
+        let bottom = container(bottom)
+            .padding(12)
+            .width(Fill)
+            .style(style::section);
+
+        column![
+            top,
             container(content)
                 .width(Fill)
                 .height(Fill)
-                .style(container::rounded_box),
-            self.appearance_controls(),
-            footer,
+                .style(style::section),
+            bottom,
         ]
         .spacing(12)
-        .padding(16);
-        if let Some(status) = &self.status {
-            layout = layout.push(text(status).size(14));
-        }
-        layout.into()
+        .padding(16)
+        .into()
     }
 
     fn grid<'a>(&'a self, matches: &[&'a Wallpaper]) -> Element<'a, Message> {
@@ -595,7 +647,9 @@ impl Gallery {
             } else {
                 "No wallpapers match your search."
             };
-            return container(text(message)).center(Fill).into();
+            return container(text(message).color(style::SECONDARY))
+                .center(Fill)
+                .into();
         }
 
         let tiles = matches
@@ -606,8 +660,8 @@ impl Gallery {
         scrollable(
             row(tiles)
                 .width(Fill)
-                .spacing(12)
-                .padding(12)
+                .spacing(14)
+                .padding(14)
                 .wrap()
                 .align_x(Alignment::Center),
         )
@@ -620,18 +674,25 @@ impl Gallery {
     fn tile<'a>(&'a self, file: &'a Wallpaper) -> Element<'a, Message> {
         let current = self.current.wallpaper.as_ref() == Some(&file.path);
         let preview: Element<'_, _> = match self.thumbnails.get(&file.path) {
-            Some(Some(handle)) => image(handle.clone()).width(Fill).height(Fill).into(),
-            Some(None) => container(text("Preview unavailable").size(13))
-                .center(Fill)
+            Some(Some(handle)) => image(handle.clone())
+                .width(Fill)
+                .height(Fill)
+                .border_radius(10.0)
                 .into(),
-            None => container(text("Loading…").size(13)).center(Fill).into(),
+            Some(None) => container(text("Preview unavailable").size(13).color(style::SECONDARY))
+                .center(Fill)
+                .style(style::inset)
+                .into(),
+            None => container(text("Loading…").size(13).color(style::SECONDARY))
+                .center(Fill)
+                .style(style::inset)
+                .into(),
         };
         let card = column![
             container(preview)
                 .width(THUMBNAIL_WIDTH as f32)
                 .height(THUMBNAIL_HEIGHT as f32)
-                .clip(true)
-                .style(container::rounded_box),
+                .clip(true),
             container(
                 text(&file.name)
                     .size(13)
@@ -648,22 +709,15 @@ impl Gallery {
             .clip(true)
             .width(THUMBNAIL_WIDTH as f32),
         ]
-        .spacing(6);
+        .spacing(8);
         tooltip(
             button(card)
-                .padding(6)
-                .style(move |theme, status| {
-                    let mut style = button::secondary(theme, status);
-                    if current {
-                        style.border.color = theme.palette().primary;
-                        style.border.width = 2.0;
-                    }
-                    style
-                })
+                .padding(8)
+                .style(move |_, status| style::thumbnail(current, status))
                 .on_press_maybe((!self.applying).then(|| Message::Select(file.path.clone()))),
             container(text(&file.name).size(13))
-                .padding(6)
-                .style(container::rounded_box),
+                .padding([6, 10])
+                .style(style::inset),
             tooltip::Position::Top,
         )
         .into()

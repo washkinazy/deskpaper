@@ -2,6 +2,7 @@
 
 mod config;
 mod gallery;
+mod gallery_style;
 mod picker;
 mod renderer;
 mod session;
