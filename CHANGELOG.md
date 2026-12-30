@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/washkinazy/veil/compare/v0.1.2...v0.1.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** refresh Veil dependencies and CI components ([#7](https://github.com/washkinazy/veil/issues/7)) ([2c0c7fa](https://github.com/washkinazy/veil/commit/2c0c7fa9d71036039c180a887abd5661ba3a20fc))
+
 ## [0.1.2](https://github.com/washkinazy/veil/compare/v0.1.1...v0.1.2) (2026-12-30)
 
 
