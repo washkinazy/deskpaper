@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/washkinazy/veil/compare/v0.1.1...v0.1.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* use a portable Veil launcher ID ([#5](https://github.com/washkinazy/veil/issues/5)) ([3ddf358](https://github.com/washkinazy/veil/commit/3ddf358e1f78cd064c992f55ad23204cf9253a1f))
+
 ## [0.1.1](https://github.com/washkinazy/veil/compare/v0.1.0...v0.1.1) (2026-12-30)
 
 
