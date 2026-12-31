@@ -5,18 +5,18 @@ build_dir := if env("GITHUB_ACTIONS", "") == "true" { "target" } else { "target/
 build: (_cargo "build" "--release" "--locked")
 
 install: build
-    install -Dm755 "{{build_dir}}/release/veil" "$HOME/.local/bin/veil"
-    install -Dm644 veil.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/veil.desktop"
+    install -Dm755 "{{build_dir}}/release/deskpaper" "$HOME/.local/bin/deskpaper"
+    install -Dm644 deskpaper.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
 
 uninstall:
-    rm -f -- "$HOME/.local/bin/veil" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/veil.desktop"
+    rm -f -- "$HOME/.local/bin/deskpaper" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
 
 check: (_cargo "check" "--all-targets" "--locked")
 
 test: (_cargo "test" "--locked")
 
 run: (_cargo "build" "--locked")
-    "./{{build_dir}}/debug/veil"
+    "./{{build_dir}}/debug/deskpaper"
 
 [private]
 _cargo *args:
@@ -28,7 +28,7 @@ _cargo *args:
     fi
     cache_dir="$PWD/target/podman"
     mkdir -p "$cache_dir/cargo" "$cache_dir/build"
-    image=$(podman build --layers --quiet --tag localhost/veil-dev:fedora45 .)
+    image=$(podman build --layers --quiet --tag localhost/deskpaper-dev:fedora45 .)
     exec podman run --rm --userns=keep-id \
         --volume "$PWD:/workspace:ro,z" \
         --volume "$cache_dir/cargo:/cargo:rw,z" \

@@ -18,11 +18,11 @@
         {
           "type": "toml",
           "path": "Cargo.lock",
-          "jsonpath": "$.package[?(@.name.value == 'veil')].version"
+          "jsonpath": "$.package[?(@.name.value == 'deskpaper')].version"
         },
         {
           "type": "generic",
-          "path": "packaging/veil.spec"
+          "path": "packaging/deskpaper.spec"
         }
       ]
     }

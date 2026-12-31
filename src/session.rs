@@ -22,8 +22,8 @@ use calloop::channel;
 use crate::config::Config;
 
 // Legacy selections are absolute paths. The prefix cannot be confused with one.
-const APPLY_PREFIX: &str = "veil-config\n";
-const SETTINGS_PREFIX: &str = "veil-settings\n";
+const APPLY_PREFIX: &str = "deskpaper-config\n";
+const SETTINGS_PREFIX: &str = "deskpaper-settings\n";
 const MAX_MESSAGE: u64 = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -42,12 +42,12 @@ impl Session {
             .mode();
         ensure!(
             runtime.is_absolute() && mode & 0o077 == 0,
-            "Veil requires a private XDG_RUNTIME_DIR"
+            "Deskpaper requires a private XDG_RUNTIME_DIR"
         );
         let display = env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
         let mut hash = DefaultHasher::new();
         display.hash(&mut hash);
-        let name = format!("veil-{:016x}", hash.finish());
+        let name = format!("deskpaper-{:016x}", hash.finish());
         Ok(Self {
             socket: runtime.join(format!("{name}.sock")),
             lock: runtime.join(format!("{name}.lock")),
@@ -65,7 +65,7 @@ impl Session {
             {
                 Ok(None)
             }
-            Err(err) => Err(err).context("connect to the Veil renderer"),
+            Err(err) => Err(err).context("connect to the Deskpaper renderer"),
         }
     }
 
@@ -80,18 +80,18 @@ impl Session {
             .stdout(Stdio::null())
             .process_group(0)
             .spawn()
-            .context("start the Veil renderer")?;
+            .context("start the Deskpaper renderer")?;
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
             if let Some(stream) = self.connect()? {
                 return Ok(stream);
             }
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "Veil renderer exited with {status}");
+                ensure!(status.success(), "Deskpaper renderer exited with {status}");
             }
             thread::sleep(Duration::from_millis(50));
         }
-        bail!("the Veil renderer did not start in time")
+        bail!("the Deskpaper renderer did not start in time")
     }
 
     pub fn claim(&self) -> Result<Option<Instance<'_>>> {
@@ -100,7 +100,7 @@ impl Session {
             .truncate(false)
             .write(true)
             .open(&self.lock)
-            .context("open the Veil renderer lock")?;
+            .context("open the Deskpaper renderer lock")?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(Instance {
                 _lock: lock,
@@ -108,7 +108,7 @@ impl Session {
                 bound: false,
             })),
             Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(err)) => Err(err).context("lock the Veil renderer"),
+            Err(TryLockError::Error(err)) => Err(err).context("lock the Deskpaper renderer"),
         }
     }
 }
@@ -139,12 +139,13 @@ impl Instance<'_> {
         match fs::remove_file(self.socket) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err).context("remove a stale Veil socket"),
+            Err(err) => return Err(err).context("remove a stale Deskpaper socket"),
         }
-        let listener = UnixListener::bind(self.socket).context("bind the Veil renderer socket")?;
+        let listener =
+            UnixListener::bind(self.socket).context("bind the Deskpaper renderer socket")?;
         self.bound = true;
         thread::Builder::new()
-            .name("veil-control".into())
+            .name("deskpaper-control".into())
             .spawn(move || {
                 for stream in listener.incoming() {
                     match stream {
@@ -156,13 +157,13 @@ impl Instance<'_> {
                             };
                         }
                         Err(err) => {
-                            eprintln!("veil: accept a control request: {err}");
+                            eprintln!("deskpaper: accept a control request: {err}");
                             break;
                         }
                     }
                 }
             })
-            .context("start the Veil control thread")?;
+            .context("start the Deskpaper control thread")?;
         Ok(())
     }
 }
@@ -182,7 +183,7 @@ fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<
     stream.take(MAX_MESSAGE + 1).read_to_string(&mut message)?;
     ensure!(
         message.len() as u64 <= MAX_MESSAGE,
-        "Veil update is too large"
+        "Deskpaper update is too large"
     );
     let update = if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
         Update::Apply(toml::from_str(config).context("read wallpaper settings")?)
@@ -219,7 +220,7 @@ pub fn apply(stream: UnixStream, config: &Config, settings_only: bool) -> Result
 fn request(mut stream: UnixStream, message: &str) -> Result<()> {
     ensure!(
         message.len() as u64 <= MAX_MESSAGE,
-        "Veil update is too large"
+        "Deskpaper update is too large"
     );
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.set_read_timeout(Some(IO_TIMEOUT + Duration::from_secs(1)))?;
@@ -229,7 +230,7 @@ fn request(mut stream: UnixStream, message: &str) -> Result<()> {
     stream
         .take(MAX_MESSAGE + 1)
         .read_to_string(&mut response)
-        .context("read the Veil renderer response")?;
+        .context("read the Deskpaper renderer response")?;
     if response == "ok" {
         Ok(())
     } else if response.is_empty() {

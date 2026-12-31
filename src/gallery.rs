@@ -344,15 +344,15 @@ pub fn run() -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()
-        .context("start Veil's background workers")?;
-    glib::set_prgname(Some("veil"));
+        .context("start Deskpaper's background workers")?;
+    glib::set_prgname(Some("deskpaper"));
     gtk::init().context("open the GTK display")?;
     let display = gdk::Display::default().context("get the GTK display")?;
     let styles = gtk::CssProvider::new();
     styles.load_from_data(
-        ".veil-controls > button,
-         .veil-controls > dropdown > button,
-         .veil-controls > colorbutton > button {
+        ".deskpaper-controls > button,
+         .deskpaper-controls > dropdown > button,
+         .deskpaper-controls > colorbutton > button {
              border-radius: 4px;
          }
          /* Keep the palette and custom editor at a common dialog size on Wayland. */
@@ -380,7 +380,7 @@ pub fn run() -> Result<()> {
     let result = application.run_with_args::<&str>(&[]);
     ensure!(
         result == glib::ExitCode::SUCCESS,
-        "Veil closed with {result:?}"
+        "Deskpaper closed with {result:?}"
     );
     Ok(())
 }
@@ -389,7 +389,7 @@ impl Picker {
     fn open(application: &gtk::Application, gallery: Gallery, runtime: tokio::runtime::Handle) {
         let window = gtk::ApplicationWindow::builder()
             .application(application)
-            .title("Veil")
+            .title("Deskpaper")
             .default_width(1020)
             .default_height(720)
             .build();
@@ -891,7 +891,7 @@ impl Picker {
 fn controls_row() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_valign(gtk::Align::Center);
-    row.add_css_class("veil-controls");
+    row.add_css_class("deskpaper-controls");
     row
 }
 
@@ -911,7 +911,7 @@ fn left_label() -> gtk::Label {
 
 async fn task_result<T>(job: tokio::task::JoinHandle<Result<T>>) -> std::result::Result<T, String> {
     job.await
-        .map_err(|error| format!("Veil background task failed. {error}"))?
+        .map_err(|error| format!("Deskpaper background task failed. {error}"))?
         .map_err(|error| format!("{error:#}"))
 }
 

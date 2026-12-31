@@ -186,6 +186,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "deskpaper"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "ashpd",
+ "calloop",
+ "calloop-wayland-source",
+ "fastrand",
+ "gtk4",
+ "image",
+ "rustix",
+ "serde",
+ "smithay-client-toolkit",
+ "tempfile",
+ "tokio",
+ "toml",
+ "url",
+ "wayland-client",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1385,27 +1406,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "veil"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "ashpd",
- "calloop",
- "calloop-wayland-source",
- "fastrand",
- "gtk4",
- "image",
- "rustix",
- "serde",
- "smithay-client-toolkit",
- "tempfile",
- "tokio",
- "toml",
- "url",
- "wayland-client",
 ]
 
 [[package]]

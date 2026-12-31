@@ -115,11 +115,12 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
         run: |
+          package=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["name"])')
           version=$(cat VERSION)
           topdir="$RUNNER_TEMP/rpmbuild"
           mkdir -p "$topdir/SOURCES"
-          git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="veil-$version/" HEAD > "$topdir/SOURCES/veil-$version.tar.gz"
-          rpmbuild -ba --define "_topdir $topdir" packaging/veil.spec
+          git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="$package-$version/" HEAD > "$topdir/SOURCES/$package-$version.tar.gz"
+          rpmbuild -ba --define "_topdir $topdir" "packaging/$package.spec"
   release-config:
     needs: classify
     if: needs.classify.outputs.markdown != 'true'

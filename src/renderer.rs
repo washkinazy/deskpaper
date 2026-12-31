@@ -76,7 +76,7 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         config_path,
     };
     if let Err(err) = state.update(Update::Restore) {
-        eprintln!("veil: restore wallpaper: {err:#}");
+        eprintln!("deskpaper: restore wallpaper: {err:#}");
     }
 
     let mut event_loop: EventLoop<Renderer> =
@@ -115,7 +115,7 @@ impl Renderer {
                     self.wallpaper
                         .as_ref()
                         .is_some_and(|current| current.config.wallpaper == selection.wallpaper),
-                    "the current wallpaper changed. Reopen Veil to edit its settings"
+                    "the current wallpaper changed. Reopen Deskpaper to edit its settings"
                 );
                 selection
             }
@@ -156,7 +156,7 @@ impl Renderer {
             let result = make_buffer(&mut self.pool, output, wallpaper)
                 .and_then(|buffer| attach(output, &buffer));
             if let Err(err) = result {
-                eprintln!("veil: render wallpaper: {err:#}");
+                eprintln!("deskpaper: render wallpaper: {err:#}");
             }
         }
     }
@@ -216,7 +216,7 @@ impl OutputHandler for Renderer {
         let region = match Region::new(&self.compositor) {
             Ok(region) => region,
             Err(err) => {
-                eprintln!("veil: create an empty input region: {err}");
+                eprintln!("deskpaper: create an empty input region: {err}");
                 surface.destroy();
                 return;
             }
@@ -226,7 +226,7 @@ impl OutputHandler for Renderer {
             qh,
             surface,
             Layer::Background,
-            Some("veil"),
+            Some("deskpaper"),
             Some(&output),
         );
         layer.set_anchor(Anchor::all());
