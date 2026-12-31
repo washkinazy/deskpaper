@@ -105,9 +105,10 @@ pub fn path() -> Result<PathBuf> {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct GalleryConfig {
     pub folder: Option<PathBuf>,
+    pub include_subfolders: bool,
 }
 
 pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {

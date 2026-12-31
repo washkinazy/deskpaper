@@ -12,9 +12,10 @@ desktop settings portal on Wayland and your GTK 4 files under
 `${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0`.
 
 Search by filename, sort by name or modification date, and use **Refresh** to
-rescan after adding or replacing images. **Random** applies an image from the
-current search results. Clicking a thumbnail applies it immediately and
-highlights the current wallpaper.
+rescan after adding or replacing images. Check **Sub-folders** to include
+wallpapers from immediate subfolders in the gallery. Select a thumbnail or use
+**Random** to choose an image from the current search results. The gallery
+highlights your selection and shows its filename in the footer.
 
 Use **Scaling** to choose how Veil lays out the same image on each display.
 
@@ -23,26 +24,42 @@ Use **Scaling** to choose how Veil lays out the same image on each display.
 - **Center** keeps the image at its original pixel size and clips any overflow.
 
 Use **Background…** to choose the color for uncovered areas and transparent
-pixels. Enter a `#RRGGBB` value or adjust the color sliders. **Apply settings**
-updates the current wallpaper. Choosing a thumbnail or **Random** applies the
-selected options with the new image.
+pixels. Enter a `#RRGGBB` value or adjust the color sliders. Click **Apply**
+to set the selected wallpaper and its appearance. You can also adjust the
+current wallpaper's appearance and click **Apply**.
 
 Veil saves the wallpaper, scaling, and background color in
 `${XDG_CONFIG_HOME:-$HOME/.config}/veil/config.toml` after a successful apply.
 Existing configurations with just a wallpaper path use Crop and black.
-The gallery stores its folder in `gallery.toml` in the same directory. If no
-folder is saved, the gallery opens the current wallpaper's folder when available.
+The gallery stores its folder and **Sub-folders** setting in `gallery.toml` in
+the same directory. If no folder is saved, the gallery opens the current
+wallpaper's folder when available.
 
 `veil restore` loads the saved selection and runs the renderer in the
 foreground. If Veil is already rendering, it reloads the configuration.
 
+## Local development with Podman
+
+Install Just and Podman on the host. The Fedora 45 development image supplies
+Rust and the GTK 4, Wayland, and xkbcommon development libraries.
+
+```sh
+just check
+just test
+just run
+```
+
+The recipes reuse the image layers and keep Cargo downloads and build outputs
+in `target/podman/`. `just run` builds a debug executable in Podman and runs
+it in your desktop session. Run the executable on Fedora 45 or a host with
+compatible GTK 4, Wayland, and xkbcommon runtime libraries. Veil also needs a
+compositor with layer-shell support and an XDG Desktop Portal file chooser for
+selecting folders.
+
 ## Local installation
 
-Build and install with Rust and Just. Veil needs a Wayland session with
-layer-shell support, GTK 4.10 or newer, the Wayland and xkbcommon libraries,
-and an XDG Desktop Portal file chooser for selecting folders. On Fedora,
-install the `gtk4-devel`, `wayland-devel`, and `libxkbcommon-devel` packages
-before building.
+`just install` builds the release in Podman and installs the executable and
+desktop entry on the host.
 
 ```sh
 just install
