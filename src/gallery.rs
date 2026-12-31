@@ -66,7 +66,9 @@ impl fmt::Display for Sort {
 struct Gallery {
     preferences: PathBuf,
     folder: Option<PathBuf>,
+    include_subfolders: bool,
     current: Config,
+    pending_wallpaper: Option<PathBuf>,
     files: Vec<Wallpaper>,
     choosing_folder: bool,
     scanning: bool,
@@ -85,7 +87,8 @@ impl Gallery {
             .or_else(|| gallery.as_ref().err())
             .map(|error| format!("{error:#}"));
         let current = wallpaper.unwrap_or_default();
-        let folder = gallery.ok().and_then(|config| config.folder).or_else(|| {
+        let gallery = gallery.unwrap_or_default();
+        let folder = gallery.folder.or_else(|| {
             current
                 .wallpaper
                 .as_deref()
@@ -95,13 +98,21 @@ impl Gallery {
         Self {
             preferences,
             folder,
+            include_subfolders: gallery.include_subfolders,
             current,
+            pending_wallpaper: None,
             files: Vec::new(),
             choosing_folder: false,
             scanning: false,
             applying: false,
             status,
         }
+    }
+
+    fn selected_wallpaper(&self) -> Option<&Path> {
+        self.pending_wallpaper
+            .as_deref()
+            .or(self.current.wallpaper.as_deref())
     }
 }
 
@@ -308,6 +319,7 @@ struct Picker {
     thumbnails: Rc<Thumbnails>,
     model: gio::ListStore,
     selection: gtk::SingleSelection,
+    rebuilding_model: Cell<bool>,
     grid: gtk::GridView,
     scroller: gtk::ScrolledWindow,
     empty: gtk::Label,
@@ -317,6 +329,7 @@ struct Picker {
     color: gtk::ColorDialogButton,
     folder: gtk::Button,
     folder_label: gtk::Label,
+    subfolders: gtk::CheckButton,
     clear: gtk::Button,
     refresh: gtk::Button,
     random: gtk::Button,
@@ -335,17 +348,22 @@ pub fn run() -> Result<()> {
     glib::set_prgname(Some("veil"));
     gtk::init().context("open the GTK display")?;
     let display = gdk::Display::default().context("get the GTK display")?;
-    let corners = gtk::CssProvider::new();
-    corners.load_from_data(
+    let styles = gtk::CssProvider::new();
+    styles.load_from_data(
         ".veil-controls > button,
          .veil-controls > dropdown > button,
          .veil-controls > colorbutton > button {
              border-radius: 4px;
+         }
+         /* Keep the palette and custom editor at a common dialog size on Wayland. */
+         window.colorchooser {
+             min-width: 500px;
+             min-height: 420px;
          }",
     );
     gtk::style_context_add_provider_for_display(
         &display,
-        &corners,
+        &styles,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     let application = gtk::Application::builder()
@@ -425,12 +443,17 @@ impl Picker {
             .wrap(true)
             .build();
 
+        let subfolders = gtk::CheckButton::with_label("Sub-folders");
+        subfolders.set_active(gallery.include_subfolders);
+        subfolders.set_tooltip_text(Some("Show wallpapers from immediate subfolders"));
+
         let ui = Rc::new(Self {
             state: RefCell::new(gallery),
             runtime,
             thumbnails,
             model,
             selection,
+            rebuilding_model: Cell::default(),
             grid,
             scroller,
             empty,
@@ -440,10 +463,11 @@ impl Picker {
             color,
             folder: gtk::Button::with_label("Folder…"),
             folder_label: left_label(),
+            subfolders,
             clear: gtk::Button::with_label("Clear"),
             refresh: gtk::Button::with_label("Refresh"),
             random: gtk::Button::with_label("Random"),
-            apply: gtk::Button::with_label("Apply settings"),
+            apply: gtk::Button::with_label("Apply"),
             current: left_label(),
             status: left_label(),
         });
@@ -476,6 +500,7 @@ impl Picker {
         let library = controls_row();
         self.folder_label.set_hexpand(true);
         library.append(&self.folder_label);
+        library.append(&self.subfolders);
         library.append(&self.refresh);
         library.append(&self.random);
 
@@ -486,14 +511,12 @@ impl Picker {
         appearance.append(&self.scale);
         appearance.append(&color_label);
         appearance.append(&self.color);
-        appearance.append(&self.apply);
         self.apply.add_css_class("suggested-action");
 
         let footer = controls_row();
         self.current.set_hexpand(true);
         footer.append(&self.current);
-        let close = gtk::Button::with_label("Close");
-        footer.append(&close);
+        footer.append(&self.apply);
         self.status.set_wrap(true);
         self.status.set_ellipsize(pango::EllipsizeMode::None);
 
@@ -512,6 +535,21 @@ impl Picker {
         self.folder.connect_clicked(move |_| {
             if let Some(ui) = ui.upgrade() {
                 ui.choose_folder();
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.subfolders.connect_toggled(move |subfolders| {
+            if let Some(ui) = ui.upgrade() {
+                let folder = {
+                    let state = ui.state.borrow();
+                    if subfolders.is_active() == state.include_subfolders {
+                        return;
+                    }
+                    state.folder.clone()
+                };
+                if let Some(folder) = folder {
+                    ui.scan(folder, true);
+                }
             }
         });
         let ui = Rc::downgrade(self);
@@ -540,28 +578,36 @@ impl Picker {
         });
         let ui = Rc::downgrade(self);
         self.grid.connect_activate(move |_, position| {
-            if let Some(ui) = ui.upgrade()
-                && let Some(file) = ui
-                    .model
-                    .item(position)
-                    .and_downcast::<glib::BoxedAnyObject>()
-            {
-                ui.apply(file.borrow::<Wallpaper>().path.clone(), false);
+            if let Some(ui) = ui.upgrade() {
+                ui.selection.set_selected(position);
             }
         });
         let ui = Rc::downgrade(self);
+        self.selection
+            .connect_selected_item_notify(move |selection| {
+                if let Some(ui) = ui.upgrade()
+                    && !ui.rebuilding_model.get()
+                {
+                    let mut state = ui.state.borrow_mut();
+                    state.pending_wallpaper = selection
+                        .selected_item()
+                        .and_downcast::<glib::BoxedAnyObject>()
+                        .map(|item| item.borrow::<Wallpaper>().path.clone())
+                        .filter(|path| Some(path) != state.current.wallpaper.as_ref());
+                    drop(state);
+                    ui.sync_controls();
+                }
+            });
+        let ui = Rc::downgrade(self);
         self.random.connect_clicked(move |_| {
             if let Some(ui) = ui.upgrade() {
-                ui.apply_random();
+                ui.select_random();
             }
         });
         let ui = Rc::downgrade(self);
         self.apply.connect_clicked(move |_| {
             if let Some(ui) = ui.upgrade() {
-                let path = ui.state.borrow().current.wallpaper.clone();
-                if let Some(path) = path {
-                    ui.apply(path, true);
-                }
+                ui.apply();
             }
         });
         let ui = Rc::downgrade(self);
@@ -574,12 +620,6 @@ impl Picker {
         self.color.connect_rgba_notify(move |_| {
             if let Some(ui) = ui.upgrade() {
                 ui.sync_controls();
-            }
-        });
-        let window = window.downgrade();
-        close.connect_clicked(move |_| {
-            if let Some(window) = window.upgrade() {
-                window.close();
             }
         });
     }
@@ -623,16 +663,19 @@ impl Picker {
             state.scanning = true;
             state.preferences.clone()
         };
+        let include_subfolders = self.subfolders.is_active();
         self.sync_controls();
         let job = self.runtime.spawn_blocking(move || {
-            let mut library = scan_folder(folder)?;
+            let mut library = scan_folder(folder, include_subfolders)?;
             if remember {
                 let config = GalleryConfig {
                     folder: Some(library.folder.clone()),
+                    include_subfolders,
                 };
-                library.warning = config::write(&preferences, &config)
-                    .err()
-                    .map(|error| format!("Could not remember folder. {error:#}"));
+                if let Err(error) = config::write(&preferences, &config) {
+                    library.warning =
+                        Some(format!("Could not save gallery preferences. {error:#}"));
+                }
             }
             Ok(library)
         });
@@ -640,17 +683,23 @@ impl Picker {
         glib::MainContext::default().spawn_local(async move {
             let result = task_result(job).await;
             if let Some(ui) = ui.upgrade() {
-                ui.finish_scan(result);
+                ui.finish_scan(result, include_subfolders);
             }
         });
     }
 
-    fn finish_scan(&self, result: std::result::Result<Library, String>) {
+    fn finish_scan(&self, result: std::result::Result<Library, String>, include_subfolders: bool) {
         let mut state = self.state.borrow_mut();
         state.scanning = false;
         match result {
             Ok(library) => {
+                if let Some(path) = &state.pending_wallpaper
+                    && !library.files.iter().any(|file| file.path == *path)
+                {
+                    state.pending_wallpaper = None;
+                }
                 state.folder = Some(library.folder);
+                state.include_subfolders = include_subfolders;
                 state.status = library.warning;
                 state.files = library.files;
                 drop(state);
@@ -660,7 +709,9 @@ impl Picker {
             }
             Err(error) => {
                 state.status = Some(error);
+                let previous = state.include_subfolders;
                 drop(state);
+                self.subfolders.set_active(previous);
                 self.sync_controls();
             }
         }
@@ -685,46 +736,44 @@ impl Picker {
             .cloned()
             .map(glib::BoxedAnyObject::new)
             .collect::<Vec<_>>();
+        // Replacing the visible rows can temporarily clear GTK's selection.
+        self.rebuilding_model.set(true);
         self.model.splice(0, self.model.n_items(), &files);
+        let selected = self.state.borrow().selected_wallpaper().and_then(|path| {
+            files
+                .iter()
+                .position(|item| item.borrow::<Wallpaper>().path == path)
+        });
+        self.selection
+            .set_selected(selected.map_or(gtk::INVALID_LIST_POSITION, |position| position as u32));
+        self.rebuilding_model.set(false);
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(adjustment.lower());
-        self.select_current();
         self.sync_controls();
     }
 
-    fn select_current(&self) {
-        let state = self.state.borrow();
-        let selected = state.current.wallpaper.as_ref().and_then(|wallpaper| {
-            (0..self.model.n_items()).find(|&position| {
-                self.model
-                    .item(position)
-                    .and_downcast::<glib::BoxedAnyObject>()
-                    .is_some_and(|item| item.borrow::<Wallpaper>().path == *wallpaper)
-            })
-        });
-        self.selection
-            .set_selected(selected.unwrap_or(gtk::INVALID_LIST_POSITION));
-    }
-
-    fn apply_random(self: &Rc<Self>) {
-        let state = self.state.borrow();
+    fn select_random(&self) {
         let cache = self.thumbnails.cache.borrow();
         let mut choices = (0..self.model.n_items())
             .filter_map(|position| {
                 self.model
                     .item(position)
                     .and_downcast::<glib::BoxedAnyObject>()
+                    .filter(|item| {
+                        !matches!(
+                            cache.images.get(&item.borrow::<Wallpaper>().path),
+                            Some(None)
+                        )
+                    })
+                    .map(|_| position)
             })
-            .map(|item| item.borrow::<Wallpaper>().path.clone())
-            .filter(|path| !matches!(cache.images.get(path), Some(None)))
             .collect::<Vec<_>>();
-        if choices.len() > 1 {
-            choices.retain(|path| Some(path) != state.current.wallpaper.as_ref());
-        }
         drop(cache);
-        drop(state);
-        if let Some(path) = fastrand::choice(choices) {
-            self.apply(path, false);
+        if choices.len() > 1 {
+            choices.retain(|&position| position != self.selection.selected());
+        }
+        if let Some(position) = fastrand::choice(choices) {
+            self.selection.set_selected(position);
         }
     }
 
@@ -739,19 +788,25 @@ impl Picker {
         (scale, BackgroundColor::from_rgb(rgb))
     }
 
-    fn apply(self: &Rc<Self>, path: PathBuf, settings_only: bool) {
-        {
+    fn apply(self: &Rc<Self>) {
+        let (scale, background) = self.appearance();
+        let (config, settings_only) = {
             let mut state = self.state.borrow_mut();
             if state.applying {
                 return;
             }
+            let Some(path) = state.selected_wallpaper().map(Path::to_path_buf) else {
+                return;
+            };
             state.applying = true;
-        }
-        let (scale, background) = self.appearance();
-        let config = Config {
-            wallpaper: Some(path),
-            scale,
-            background,
+            (
+                Config {
+                    wallpaper: Some(path),
+                    scale,
+                    background,
+                },
+                state.pending_wallpaper.is_none(),
+            )
         };
         self.sync_controls();
         let job = self.runtime.spawn_blocking(move || {
@@ -769,12 +824,12 @@ impl Picker {
                     match result {
                         Ok(config) => {
                             state.current = config;
+                            state.pending_wallpaper = None;
                             state.status = None;
                         }
                         Err(error) => state.status = Some(error),
                     }
                 }
-                ui.select_current();
                 ui.sync_controls();
             }
         });
@@ -789,6 +844,8 @@ impl Picker {
             .set_label(folder.as_deref().unwrap_or("No wallpaper folder selected"));
         self.folder_label.set_tooltip_text(folder.as_deref());
         self.folder.set_sensitive(!busy);
+        self.subfolders
+            .set_sensitive(!busy && state.folder.is_some());
         self.refresh.set_sensitive(!busy && state.folder.is_some());
         self.clear.set_sensitive(!self.search.text().is_empty());
         self.random.set_sensitive(!state.applying && has_items);
@@ -796,9 +853,11 @@ impl Picker {
         self.scale.set_sensitive(!state.applying);
         self.color.set_sensitive(!state.applying);
         let (scale, background) = self.appearance();
-        let changed = state.current.scale != scale || state.current.background != background;
+        let changed = state.pending_wallpaper.is_some()
+            || state.current.scale != scale
+            || state.current.background != background;
         self.apply
-            .set_sensitive(!state.applying && state.current.wallpaper.is_some() && changed);
+            .set_sensitive(!state.applying && state.selected_wallpaper().is_some() && changed);
 
         self.scroller.set_visible(has_items);
         self.empty.set_visible(!has_items);
@@ -806,6 +865,8 @@ impl Picker {
             "Scanning wallpaper folder…"
         } else if state.folder.is_none() {
             "Choose a folder to browse your wallpapers."
+        } else if state.files.is_empty() && state.include_subfolders {
+            "No PNG or JPEG wallpapers found in this folder or its subfolders."
         } else if state.files.is_empty() {
             "No PNG or JPEG wallpapers found in this folder."
         } else {
@@ -813,6 +874,8 @@ impl Picker {
         });
         let current = if state.applying {
             "Applying wallpaper…".into()
+        } else if let Some(path) = &state.pending_wallpaper {
+            format!("Selected · {}", file_name(path))
         } else if let Some(path) = &state.current.wallpaper {
             format!("Current · {}", file_name(path))
         } else {
@@ -869,41 +932,66 @@ fn sort_files(files: &mut [Wallpaper], sort: Sort) {
     });
 }
 
-fn scan_folder(folder: PathBuf) -> Result<Library> {
-    let entries = fs::read_dir(&folder).with_context(|| format!("Open {}", folder.display()))?;
+fn scan_folder(folder: PathBuf, include_subfolders: bool) -> Result<Library> {
     let mut files = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        ensure!(
-            index < MAX_DIRECTORY_ENTRIES,
-            "Choose a folder with at most {MAX_DIRECTORY_ENTRIES} entries"
-        );
-        let path = entry?.path();
-        let extension = path.extension().and_then(|extension| extension.to_str());
-        if !extension.is_some_and(|extension| {
-            ["png", "jpg", "jpeg"]
-                .iter()
-                .any(|item| extension.eq_ignore_ascii_case(item))
-        }) {
-            continue;
-        }
-        let Ok(metadata) = path.metadata() else {
-            continue;
+    let mut warning = None;
+    let mut count = 0;
+    let mut directories = vec![folder.clone()];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if directory != folder => {
+                warning.get_or_insert_with(|| {
+                    format!("Could not open subfolder {}. {error}", directory.display())
+                });
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("Open {}", directory.display()));
+            }
         };
-        if !metadata.is_file() || path.to_str().is_none() {
-            continue;
+        for entry in entries {
+            count += 1;
+            ensure!(
+                count <= MAX_DIRECTORY_ENTRIES,
+                "The gallery can scan at most {MAX_DIRECTORY_ENTRIES} entries"
+            );
+            let entry = entry.with_context(|| format!("Read {}", directory.display()))?;
+            let path = entry.path();
+            if include_subfolders
+                && directory == folder
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                directories.push(path);
+                continue;
+            }
+            let extension = path.extension().and_then(|extension| extension.to_str());
+            if !extension.is_some_and(|extension| {
+                ["png", "jpg", "jpeg"]
+                    .iter()
+                    .any(|item| extension.eq_ignore_ascii_case(item))
+            }) {
+                continue;
+            }
+            let Ok(metadata) = path.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() || path.to_str().is_none() {
+                continue;
+            }
+            let name = file_name(&path).into_owned();
+            files.push(Wallpaper {
+                path,
+                search_name: name.to_lowercase(),
+                name,
+                modified: metadata.modified().ok(),
+            });
         }
-        let name = file_name(&path).into_owned();
-        files.push(Wallpaper {
-            path,
-            search_name: name.to_lowercase(),
-            name,
-            modified: metadata.modified().ok(),
-        });
     }
     Ok(Library {
         folder,
         files,
-        warning: None,
+        warning,
     })
 }
 
@@ -924,13 +1012,37 @@ mod tests {
             fs::write(directory.path().join(name), [])?;
         }
         fs::create_dir(directory.path().join("Alpine.jpg"))?;
-        let mut files = scan_folder(directory.path().to_path_buf())?.files;
+        let mut files = scan_folder(directory.path().to_path_buf(), false)?.files;
         sort_files(&mut files, Sort::Name);
         let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names, ["Lake.jpeg", "Snow.PNG"]);
         sort_files(&mut files, Sort::ReverseName);
         let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names, ["Snow.PNG", "Lake.jpeg"]);
+        Ok(())
+    }
+
+    #[test]
+    fn toggle_includes_wallpapers_from_immediate_subfolders() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path();
+        fs::create_dir_all(folder.join("subfolder/deeper"))?;
+        fs::write(folder.join("root.png"), [])?;
+        fs::write(folder.join("subfolder/child.JPG"), [])?;
+        fs::write(folder.join("subfolder/deeper/grandchild.png"), [])?;
+        std::os::unix::fs::symlink(folder.join("subfolder"), folder.join("linked"))?;
+
+        let files = scan_folder(folder.to_path_buf(), false)?.files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, folder.join("root.png"));
+
+        let mut files = scan_folder(folder.to_path_buf(), true)?.files;
+        sort_files(&mut files, Sort::Name);
+        let paths: Vec<_> = files.into_iter().map(|file| file.path).collect();
+        assert_eq!(
+            paths,
+            [folder.join("subfolder/child.JPG"), folder.join("root.png")]
+        );
         Ok(())
     }
 }
