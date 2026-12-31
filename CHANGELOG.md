@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/washkinazy/veil/compare/v0.1.3...v0.2.0) (2026-12-31)
+
+
+### Features
+
+* move the wallpaper picker to GTK 4 ([#9](https://github.com/washkinazy/veil/issues/9)) ([298bf16](https://github.com/washkinazy/veil/commit/298bf167fdfab589f6d12baef25e321a75ba473e))
+
 ## [0.1.3](https://github.com/washkinazy/veil/compare/v0.1.2...v0.1.3) (2026-12-30)
 
 
