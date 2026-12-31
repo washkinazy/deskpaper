@@ -84,7 +84,7 @@ Run `just uninstall` to remove the installed executable, desktop entry, and icon
 ## Fedora RPM
 
 ```sh
-sudo dnf copr enable washkinazy/vShell
+sudo dnf copr enable washkinazy/wayland-utils
 sudo dnf install deskpaper
 ```
 
