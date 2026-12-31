@@ -110,7 +110,7 @@ jobs:
           just install
           test "$("$HOME/.local/bin/$package" --version)" = "$package $(cat VERSION)"
           desktop-file-validate "$desktop_entry"
-          cmp "$package.desktop" "$desktop_entry"
+          cmp "assets/$package.desktop" "$desktop_entry"
           grep -Fxq "Icon=$package" "$desktop_entry"
           cmp "assets/$package.png" "$icon"
           just uninstall

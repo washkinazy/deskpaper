@@ -33,11 +33,11 @@ cargo build --workspace --release --locked
 %check
 cargo test --workspace --release --locked --offline
 test "$(target/release/%{name} --version)" = "%{name} %{version}"
-desktop-file-validate deskpaper.desktop
+desktop-file-validate assets/deskpaper.desktop
 
 %install
 install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
-install -Dm644 deskpaper.desktop %{buildroot}%{_datadir}/applications/deskpaper.desktop
+install -Dm644 assets/deskpaper.desktop %{buildroot}%{_datadir}/applications/deskpaper.desktop
 install -Dm644 assets/deskpaper.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/deskpaper.png
 
 %files
