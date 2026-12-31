@@ -1,4 +1,9 @@
-use std::{fs, io::BufReader, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    fs,
+    io::{BufReader, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage, imageops};
@@ -33,7 +38,8 @@ pub fn load(path: &Path) -> Result<RgbaImage> {
         metadata.len() <= MAX_FILE_SIZE,
         "wallpaper file exceeds 128 MiB"
     );
-    let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
+    let source = BufReader::new(file).take(MAX_FILE_SIZE);
+    let mut reader = ImageReader::new(source).with_guessed_format()?;
     ensure!(
         matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),
         "Deskpaper supports PNG and JPEG wallpapers"

@@ -65,8 +65,8 @@ selecting folders.
 
 ## Local installation
 
-`just install` builds the release in Podman and installs the executable and
-desktop entry on the host.
+`just install` builds the release in Podman and installs the executable, desktop
+entry, and launcher icon on the host.
 
 ```sh
 just install
@@ -79,7 +79,7 @@ when switching to Deskpaper as your wallpaper renderer.
 spawn-at-startup "~/.local/bin/deskpaper" "restore"
 ```
 
-Run `just uninstall` to remove the installed binary and application launcher.
+Run `just uninstall` to remove the installed executable, desktop entry, and icon.
 
 ## Fedora RPM
 

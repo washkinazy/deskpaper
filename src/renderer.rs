@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use calloop::{EventLoop, channel};
@@ -81,6 +84,10 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
     let (globals, queue) = registry_queue_init(&conn).context("read Wayland globals")?;
     let handle = queue.handle();
     let shm = Shm::bind(&globals, &handle).context("bind Wayland shared memory")?;
+    let selection = config::load(&config_path).unwrap_or_else(|err| {
+        eprintln!("deskpaper: restore wallpaper: {err:#}");
+        Config::default()
+    });
     let mut state = Renderer {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &handle),
@@ -90,14 +97,10 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         pool: SlotPool::new(4096, &shm).context("allocate wallpaper buffer pool")?,
         shm,
         backgrounds: Vec::new(),
-        selection: Config::default(),
+        selection,
         source: SourceImage::default(),
         config_path,
     };
-    if let Err(err) = state.update(Update::Restore) {
-        eprintln!("deskpaper: restore wallpaper: {err:#}");
-    }
-
     let mut event_loop: EventLoop<Renderer> =
         EventLoop::try_new().context("start the renderer event loop")?;
     let (sender, requests) = channel::channel::<Request>();
@@ -105,7 +108,7 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         .handle()
         .insert_source(requests, |event, _, renderer| {
             if let channel::Event::Msg(request) = event {
-                let result = renderer.update(request.update);
+                let result = renderer.update(request.update, request.deadline);
                 let _ = request.reply.send(result);
             }
         })
@@ -120,17 +123,11 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
 }
 
 impl Renderer {
-    fn update(&mut self, update: Update) -> Result<()> {
+    fn update(&mut self, update: Update, deadline: Instant) -> Result<()> {
+        ensure_request_active(deadline)?;
         let saved: Config = config::load(&self.config_path)?;
         let selection = match update {
-            Update::Restore => {
-                self.selection = saved;
-                self.source = SourceImage::default();
-                for index in 0..self.backgrounds.len() {
-                    self.draw(index);
-                }
-                return Ok(());
-            }
+            Update::Restore => return self.restore(saved, deadline),
             Update::Select(path) => Config {
                 wallpaper: Some(path),
                 ..saved.clone()
@@ -159,10 +156,51 @@ impl Renderer {
                 next
             }
         };
-        self.apply(&saved, selection)
+        self.apply(&saved, selection, deadline)
     }
 
-    fn apply(&mut self, saved: &Config, selection: Config) -> Result<()> {
+    fn restore(&mut self, saved: Config, deadline: Instant) -> Result<()> {
+        let mut source = SourceImage::default();
+        let mut error = None;
+        let default = saved
+            .wallpaper
+            .as_ref()
+            .filter(|_| !self.backgrounds.is_empty());
+        let overrides = self.backgrounds.iter().filter_map(|output| {
+            saved
+                .outputs
+                .get(output.name.as_deref()?)?
+                .wallpaper
+                .as_ref()
+        });
+        let paths = default.into_iter().chain(overrides);
+        for path in paths {
+            ensure_request_active(deadline)?;
+            match source.load(path) {
+                Ok(_) => {
+                    error = None;
+                    break;
+                }
+                Err(err) => {
+                    error.get_or_insert(err);
+                }
+            }
+        }
+        if let Some(err) = error {
+            return Err(err)
+                .context("none of the wallpapers for connected displays could be loaded");
+        }
+        ensure_request_active(deadline)?;
+        self.selection = saved;
+        self.source = source;
+        for index in 0..self.backgrounds.len() {
+            self.draw(index);
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, saved: &Config, selection: Config, deadline: Instant) -> Result<()> {
+        ensure_request_active(deadline)?;
         let mut source = SourceImage::default();
         if saved.settings(None) != selection.settings(None)
             && let Some(path) = &selection.wallpaper
@@ -171,6 +209,7 @@ impl Renderer {
         }
         for (name, settings) in &selection.outputs {
             if saved.outputs.get(name) != Some(settings) {
+                ensure_request_active(deadline)?;
                 let path = settings
                     .wallpaper
                     .as_deref()
@@ -202,11 +241,13 @@ impl Renderer {
                 }
             })
             .map(|(index, output, settings, using_fallback)| {
+                ensure_request_active(deadline)?;
                 render_buffer(&mut self.pool, &mut source, output, &settings)
                     .map(|buffer| (index, buffer, using_fallback))
             })
             .collect::<Result<_>>()?;
 
+        ensure_request_active(deadline)?;
         config::write(&self.config_path, &selection)?;
         for (index, buffer, using_fallback) in buffers {
             let output = &mut self.backgrounds[index];
@@ -251,6 +292,14 @@ impl Renderer {
             Err(error) => eprintln!("deskpaper: render wallpaper: {error:#}"),
         }
     }
+}
+
+fn ensure_request_active(deadline: Instant) -> Result<()> {
+    ensure!(
+        Instant::now() < deadline,
+        "Deskpaper renderer request expired before the settings could be applied"
+    );
+    Ok(())
 }
 
 fn render_buffer(

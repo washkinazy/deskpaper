@@ -14,7 +14,7 @@ calloop-wayland-source = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 fastrand = "2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 smithay-client-toolkit = { version = "0.21", default-features = false }
 tempfile = "3"

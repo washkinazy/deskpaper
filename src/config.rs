@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     env, fmt, fs,
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -178,7 +178,11 @@ pub fn write(path: &Path, config: &impl Serialize) -> Result<()> {
         "Deskpaper configuration is too large"
     );
     let parent = path.parent().context("configuration path has no parent")?;
-    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .with_context(|| format!("create {}", parent.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
@@ -190,6 +194,7 @@ pub fn write(path: &Path, config: &impl Serialize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn saves_and_reloads_a_wallpaper_and_appearance() -> Result<()> {
@@ -204,7 +209,12 @@ mod tests {
         };
         write(&path, &config)?;
         assert_eq!(load::<Config>(&path)?, config);
-        assert!(fs::read_to_string(path)?.contains("#2E3440"));
+        assert!(fs::read_to_string(&path)?.contains("#2E3440"));
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())?.permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
         Ok(())
     }
 
