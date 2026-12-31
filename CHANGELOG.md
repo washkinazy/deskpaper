@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/washkinazy/deskpaper/compare/v0.6.1...v0.6.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **packaging:** install the launcher from assets ([a32ba32](https://github.com/washkinazy/deskpaper/commit/a32ba326dba1cf62887e8578acdf35013bdd4c58))
+
 ## [0.6.1](https://github.com/washkinazy/deskpaper/compare/v0.6.0...v0.6.1) (2026-12-31)
 
 
