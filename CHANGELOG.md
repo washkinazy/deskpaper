@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/washkinazy/veil/compare/v0.3.0...v0.4.0) (2026-12-31)
+
+
+### Features
+
+* stage Veil wallpaper changes until Apply ([#14](https://github.com/washkinazy/veil/issues/14)) ([ca8eb38](https://github.com/washkinazy/veil/commit/ca8eb380b44c84f4b3900f76b1fdf45a5d03437c))
+
 ## [0.3.0](https://github.com/washkinazy/veil/compare/v0.2.0...v0.3.0) (2026-12-31)
 
 
