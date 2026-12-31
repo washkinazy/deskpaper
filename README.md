@@ -56,3 +56,15 @@ spawn-at-startup "~/.local/bin/veil" "restore"
 ```
 
 Run `just uninstall` to remove the installed binary and application launcher.
+
+## Fedora RPM
+
+```sh
+sudo dnf copr enable washkinazy/vShell
+sudo dnf install veil
+```
+
+The RPM installs `/usr/bin/veil`. Update a session command that points directly
+to a local build before switching it to the packaged executable.
+
+See [release and COPR setup](packaging/COPR.md).
