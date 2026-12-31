@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/washkinazy/deskpaper/compare/v0.6.0...v0.6.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* harden Deskpaper runtime and release checks ([#20](https://github.com/washkinazy/deskpaper/issues/20)) ([bc69a12](https://github.com/washkinazy/deskpaper/commit/bc69a12ecdba141c6090ae999798a05bba67f3fb))
+
 ## [0.6.0](https://github.com/washkinazy/deskpaper/compare/v0.5.0...v0.6.0) (2026-12-31)
 
 
