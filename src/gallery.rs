@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt, fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -68,7 +68,7 @@ struct Gallery {
     folder: Option<PathBuf>,
     include_subfolders: bool,
     current: Config,
-    pending_wallpaper: Option<PathBuf>,
+    draft: Config,
     files: Vec<Wallpaper>,
     choosing_folder: bool,
     scanning: bool,
@@ -92,6 +92,12 @@ impl Gallery {
             current
                 .wallpaper
                 .as_deref()
+                .or_else(|| {
+                    current
+                        .outputs
+                        .values()
+                        .find_map(|settings| settings.wallpaper.as_deref())
+                })
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
         });
@@ -99,20 +105,14 @@ impl Gallery {
             preferences,
             folder,
             include_subfolders: gallery.include_subfolders,
+            draft: current.clone(),
             current,
-            pending_wallpaper: None,
             files: Vec::new(),
             choosing_folder: false,
             scanning: false,
             applying: false,
             status,
         }
-    }
-
-    fn selected_wallpaper(&self) -> Option<&Path> {
-        self.pending_wallpaper
-            .as_deref()
-            .or(self.current.wallpaper.as_deref())
     }
 }
 
@@ -319,12 +319,17 @@ struct Picker {
     thumbnails: Rc<Thumbnails>,
     model: gio::ListStore,
     selection: gtk::SingleSelection,
-    rebuilding_model: Cell<bool>,
+    updating_controls: Cell<bool>,
     grid: gtk::GridView,
     scroller: gtk::ScrolledWindow,
     empty: gtk::Label,
     search: gtk::SearchEntry,
     sort: gtk::DropDown,
+    monitors: gio::ListModel,
+    outputs: RefCell<Vec<String>>,
+    output_labels: gtk::StringList,
+    output: gtk::DropDown,
+    use_default: gtk::Button,
     scale: gtk::DropDown,
     color: gtk::ColorDialogButton,
     folder: gtk::Button,
@@ -409,19 +414,11 @@ impl Picker {
             .build();
         let sort_labels = Sort::ALL.map(|sort| sort.to_string());
         let sort = gtk::DropDown::from_strings(&sort_labels.each_ref().map(String::as_str));
+        let output_labels = gtk::StringList::new(&["Default"]);
+        let output = gtk::DropDown::new(Some(output_labels.clone()), None::<gtk::Expression>);
+        output.set_tooltip_text(Some("Choose a display or edit the default wallpaper"));
         let scale_labels = Scale::ALL.map(|scale| scale.to_string());
         let scale = gtk::DropDown::from_strings(&scale_labels.each_ref().map(String::as_str));
-        scale.set_selected(
-            Scale::ALL
-                .iter()
-                .position(|item| *item == gallery.current.scale)
-                .unwrap_or_default() as u32,
-        );
-        let [red, green, blue] = gallery
-            .current
-            .background
-            .rgb()
-            .map(|value| f32::from(value) / 255.0);
         let color = gtk::ColorDialogButton::new(Some(
             gtk::ColorDialog::builder()
                 .title("Wallpaper background")
@@ -429,7 +426,6 @@ impl Picker {
                 .modal(true)
                 .build(),
         ));
-        color.set_rgba(&gdk::RGBA::new(red, green, blue, 1.0));
         color.set_tooltip_text(Some("Choose wallpaper background"));
 
         let scroller = gtk::ScrolledWindow::builder()
@@ -453,12 +449,17 @@ impl Picker {
             thumbnails,
             model,
             selection,
-            rebuilding_model: Cell::default(),
+            updating_controls: Cell::default(),
             grid,
             scroller,
             empty,
             search,
             sort,
+            monitors: gtk::prelude::WidgetExt::display(&window).monitors(),
+            outputs: RefCell::default(),
+            output_labels,
+            output,
+            use_default: gtk::Button::with_label("Use Default"),
             scale,
             color,
             folder: gtk::Button::with_label("Folder…"),
@@ -472,7 +473,7 @@ impl Picker {
             status: left_label(),
         });
         ui.install(&window);
-        ui.sync_controls();
+        ui.refresh_outputs();
         window.present();
 
         let folder = ui.state.borrow().folder.clone();
@@ -507,11 +508,16 @@ impl Picker {
         let appearance = controls_row();
         let scale_label = gtk::Label::new(Some("Scaling"));
         let color_label = gtk::Label::new(Some("Background"));
+        appearance.append(&gtk::Label::new(Some("Display")));
+        appearance.append(&self.output);
         appearance.append(&scale_label);
         appearance.append(&self.scale);
         appearance.append(&color_label);
         appearance.append(&self.color);
+        appearance.append(&self.use_default);
         self.apply.add_css_class("suggested-action");
+        self.apply
+            .set_tooltip_text(Some("Apply pending changes for all displays"));
 
         let footer = controls_row();
         self.current.set_hexpand(true);
@@ -579,25 +585,19 @@ impl Picker {
         let ui = Rc::downgrade(self);
         self.grid.connect_activate(move |_, position| {
             if let Some(ui) = ui.upgrade() {
-                ui.selection.set_selected(position);
+                if ui.selection.selected() == position {
+                    ui.stage_wallpaper();
+                } else {
+                    ui.selection.set_selected(position);
+                }
             }
         });
         let ui = Rc::downgrade(self);
-        self.selection
-            .connect_selected_item_notify(move |selection| {
-                if let Some(ui) = ui.upgrade()
-                    && !ui.rebuilding_model.get()
-                {
-                    let mut state = ui.state.borrow_mut();
-                    state.pending_wallpaper = selection
-                        .selected_item()
-                        .and_downcast::<glib::BoxedAnyObject>()
-                        .map(|item| item.borrow::<Wallpaper>().path.clone())
-                        .filter(|path| Some(path) != state.current.wallpaper.as_ref());
-                    drop(state);
-                    ui.sync_controls();
-                }
-            });
+        self.selection.connect_selected_item_notify(move |_| {
+            if let Some(ui) = ui.upgrade() {
+                ui.stage_wallpaper();
+            }
+        });
         let ui = Rc::downgrade(self);
         self.random.connect_clicked(move |_| {
             if let Some(ui) = ui.upgrade() {
@@ -611,15 +611,38 @@ impl Picker {
             }
         });
         let ui = Rc::downgrade(self);
+        self.monitors.connect_items_changed(move |_, _, _, _| {
+            if let Some(ui) = ui.upgrade() {
+                ui.refresh_outputs();
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.output.connect_selected_notify(move |_| {
+            if let Some(ui) = ui.upgrade()
+                && !ui.updating_controls.get()
+            {
+                ui.load_output_controls();
+            }
+        });
+        let ui = Rc::downgrade(self);
+        self.use_default.connect_clicked(move |_| {
+            if let Some(ui) = ui.upgrade()
+                && let Some(output) = ui.selected_output()
+            {
+                ui.state.borrow_mut().draft.outputs.remove(&output);
+                ui.refresh_outputs();
+            }
+        });
+        let ui = Rc::downgrade(self);
         self.scale.connect_selected_notify(move |_| {
             if let Some(ui) = ui.upgrade() {
-                ui.sync_controls();
+                ui.stage_appearance();
             }
         });
         let ui = Rc::downgrade(self);
         self.color.connect_rgba_notify(move |_| {
             if let Some(ui) = ui.upgrade() {
-                ui.sync_controls();
+                ui.stage_appearance();
             }
         });
     }
@@ -693,11 +716,6 @@ impl Picker {
         state.scanning = false;
         match result {
             Ok(library) => {
-                if let Some(path) = &state.pending_wallpaper
-                    && !library.files.iter().any(|file| file.path == *path)
-                {
-                    state.pending_wallpaper = None;
-                }
                 state.folder = Some(library.folder);
                 state.include_subfolders = include_subfolders;
                 state.status = library.warning;
@@ -725,6 +743,145 @@ impl Picker {
         sort_files(&mut self.state.borrow_mut().files, sort);
     }
 
+    fn selected_output(&self) -> Option<String> {
+        let index = self.output.selected().checked_sub(1)?;
+        self.outputs.borrow().get(index as usize).cloned()
+    }
+
+    fn refresh_outputs(&self) {
+        let selected = self.selected_output();
+        let mut outputs = BTreeMap::new();
+        for index in 0..self.monitors.n_items() {
+            let Some(monitor) = self.monitors.item(index).and_downcast::<gdk::Monitor>() else {
+                continue;
+            };
+            let Some(connector) = monitor.connector().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let label = monitor
+                .model()
+                .filter(|model| !model.is_empty())
+                .map_or_else(
+                    || connector.to_string(),
+                    |model| format!("{connector} · {model}"),
+                );
+            outputs.insert(connector.to_string(), label);
+        }
+        let state = self.state.borrow();
+        for connector in state
+            .current
+            .outputs
+            .keys()
+            .chain(state.draft.outputs.keys())
+            .chain(selected.iter())
+        {
+            outputs
+                .entry(connector.clone())
+                .or_insert_with(|| format!("{connector} (disconnected)"));
+        }
+        drop(state);
+
+        let (outputs, labels): (Vec<_>, Vec<_>) = outputs.into_iter().unzip();
+        let labels: Vec<_> = std::iter::once("Default")
+            .chain(labels.iter().map(String::as_str))
+            .collect();
+        let position = selected
+            .as_ref()
+            .and_then(|target| outputs.iter().position(|output| output == target))
+            .map_or(0, |index| index as u32 + 1);
+        self.updating_controls.set(true);
+        self.outputs.replace(outputs);
+        self.output_labels
+            .splice(0, self.output_labels.n_items(), &labels);
+        self.output.set_selected(position);
+        self.updating_controls.set(false);
+        self.load_output_controls();
+    }
+
+    fn load_output_controls(&self) {
+        let output = self.selected_output();
+        let settings = self.state.borrow().draft.settings(output.as_deref());
+        self.updating_controls.set(true);
+        let scale = Scale::ALL
+            .iter()
+            .position(|value| *value == settings.scale)
+            .unwrap_or_default();
+        self.scale.set_selected(scale as u32);
+        let [red, green, blue] = settings
+            .background
+            .rgb()
+            .map(|value| f32::from(value) / 255.0);
+        self.color.set_rgba(&gdk::RGBA::new(red, green, blue, 1.0));
+        self.sync_grid_selection();
+        self.updating_controls.set(false);
+        self.sync_controls();
+    }
+
+    fn sync_grid_selection(&self) {
+        let output = self.selected_output();
+        let wallpaper = self
+            .state
+            .borrow()
+            .draft
+            .settings(output.as_deref())
+            .wallpaper;
+        let selected = wallpaper.as_ref().and_then(|path| {
+            (0..self.model.n_items()).find(|position| {
+                self.model
+                    .item(*position)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|item| &item.borrow::<Wallpaper>().path == path)
+            })
+        });
+        self.selection
+            .set_selected(selected.unwrap_or(gtk::INVALID_LIST_POSITION));
+    }
+
+    fn stage_wallpaper(&self) {
+        if self.updating_controls.get() {
+            return;
+        }
+        let Some(item) = self
+            .selection
+            .selected_item()
+            .and_downcast::<glib::BoxedAnyObject>()
+        else {
+            self.updating_controls.set(true);
+            self.sync_grid_selection();
+            self.updating_controls.set(false);
+            return;
+        };
+        let output = self.selected_output();
+        let (scale, background) = self.appearance();
+        let mut state = self.state.borrow_mut();
+        let mut settings = state.draft.settings(output.as_deref());
+        settings.wallpaper = Some(item.borrow::<Wallpaper>().path.clone());
+        settings.scale = scale;
+        settings.background = background;
+        state.draft.set_settings(output.as_deref(), settings);
+        drop(state);
+        self.sync_controls();
+    }
+
+    fn stage_appearance(&self) {
+        if self.updating_controls.get() {
+            return;
+        }
+        let output = self.selected_output();
+        let mut state = self.state.borrow_mut();
+        let mut settings = state.draft.settings(output.as_deref());
+        let (scale, background) = self.appearance();
+        if settings.wallpaper.is_some()
+            && (settings.scale != scale || settings.background != background)
+        {
+            settings.scale = scale;
+            settings.background = background;
+            state.draft.set_settings(output.as_deref(), settings);
+        }
+        drop(state);
+        self.sync_controls();
+    }
+
     fn rebuild_model(&self) {
         let query = self.search.text().trim().to_lowercase();
         let files = self
@@ -737,16 +894,10 @@ impl Picker {
             .map(glib::BoxedAnyObject::new)
             .collect::<Vec<_>>();
         // Replacing the visible rows can temporarily clear GTK's selection.
-        self.rebuilding_model.set(true);
+        self.updating_controls.set(true);
         self.model.splice(0, self.model.n_items(), &files);
-        let selected = self.state.borrow().selected_wallpaper().and_then(|path| {
-            files
-                .iter()
-                .position(|item| item.borrow::<Wallpaper>().path == path)
-        });
-        self.selection
-            .set_selected(selected.map_or(gtk::INVALID_LIST_POSITION, |position| position as u32));
-        self.rebuilding_model.set(false);
+        self.sync_grid_selection();
+        self.updating_controls.set(false);
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(adjustment.lower());
         self.sync_controls();
@@ -773,7 +924,11 @@ impl Picker {
             choices.retain(|&position| position != self.selection.selected());
         }
         if let Some(position) = fastrand::choice(choices) {
-            self.selection.set_selected(position);
+            if self.selection.selected() == position {
+                self.stage_wallpaper();
+            } else {
+                self.selection.set_selected(position);
+            }
         }
     }
 
@@ -789,30 +944,19 @@ impl Picker {
     }
 
     fn apply(self: &Rc<Self>) {
-        let (scale, background) = self.appearance();
-        let (config, settings_only) = {
+        let (current, draft) = {
             let mut state = self.state.borrow_mut();
-            if state.applying {
+            if state.applying || state.current == state.draft {
                 return;
             }
-            let Some(path) = state.selected_wallpaper().map(Path::to_path_buf) else {
-                return;
-            };
             state.applying = true;
-            (
-                Config {
-                    wallpaper: Some(path),
-                    scale,
-                    background,
-                },
-                state.pending_wallpaper.is_none(),
-            )
+            (state.current.clone(), state.draft.clone())
         };
         self.sync_controls();
         let job = self.runtime.spawn_blocking(move || {
             let session = Session::current()?;
-            session::apply(session.start()?, &config, settings_only)?;
-            Ok(config)
+            session::apply_layout(session.start()?, &current, &draft)?;
+            Ok(draft)
         });
         let ui = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -824,19 +968,20 @@ impl Picker {
                     match result {
                         Ok(config) => {
                             state.current = config;
-                            state.pending_wallpaper = None;
                             state.status = None;
                         }
                         Err(error) => state.status = Some(error),
                     }
                 }
-                ui.sync_controls();
+                ui.refresh_outputs();
             }
         });
     }
 
     fn sync_controls(&self) {
+        let output = self.selected_output();
         let state = self.state.borrow();
+        let settings = state.draft.settings(output.as_deref());
         let has_items = self.model.n_items() > 0;
         let busy = state.choosing_folder || state.scanning;
         let folder = state.folder.as_ref().map(|path| path.to_string_lossy());
@@ -850,14 +995,17 @@ impl Picker {
         self.clear.set_sensitive(!self.search.text().is_empty());
         self.random.set_sensitive(!state.applying && has_items);
         self.grid.set_sensitive(!state.applying);
+        self.output.set_sensitive(!state.applying);
         self.scale.set_sensitive(!state.applying);
         self.color.set_sensitive(!state.applying);
-        let (scale, background) = self.appearance();
-        let changed = state.pending_wallpaper.is_some()
-            || state.current.scale != scale
-            || state.current.background != background;
-        self.apply
-            .set_sensitive(!state.applying && state.selected_wallpaper().is_some() && changed);
+        self.use_default.set_visible(output.is_some());
+        let overridden = output
+            .as_ref()
+            .is_some_and(|name| state.draft.outputs.contains_key(name));
+        self.use_default
+            .set_sensitive(!state.applying && overridden);
+        let pending = state.current != state.draft;
+        self.apply.set_sensitive(!state.applying && pending);
 
         self.scroller.set_visible(has_items);
         self.empty.set_visible(!has_items);
@@ -872,14 +1020,23 @@ impl Picker {
         } else {
             "No wallpapers match your search."
         });
+        let target_changed = state.current.settings(output.as_deref()) != settings
+            || output
+                .as_ref()
+                .is_some_and(|name| state.current.outputs.contains_key(name) != overridden);
         let current = if state.applying {
             "Applying wallpaper…".into()
-        } else if let Some(path) = &state.pending_wallpaper {
-            format!("Selected · {}", file_name(path))
-        } else if let Some(path) = &state.current.wallpaper {
-            format!("Current · {}", file_name(path))
         } else {
-            "No wallpaper applied".into()
+            let mut label = match (settings.wallpaper.as_ref(), target_changed) {
+                (Some(path), true) => format!("Selected · {}", file_name(path)),
+                (Some(path), false) => format!("Current · {}", file_name(path)),
+                (None, true) => "Using default after Apply".into(),
+                (None, false) => "No wallpaper applied".into(),
+            };
+            if pending && !target_changed {
+                label.push_str(" · Unapplied changes");
+            }
+            label
         };
         self.current.set_label(&current);
         self.status.set_visible(state.status.is_some());

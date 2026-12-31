@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fmt, fs,
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -9,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-const MAX_CONFIG_SIZE: u64 = 64 * 1024;
+pub(crate) const MAX_CONFIG_SIZE: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -17,6 +18,40 @@ pub struct Config {
     pub wallpaper: Option<PathBuf>,
     pub scale: Scale,
     pub background: BackgroundColor,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, WallpaperSettings>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallpaperSettings {
+    pub wallpaper: Option<PathBuf>,
+    pub scale: Scale,
+    pub background: BackgroundColor,
+}
+
+impl Config {
+    pub fn settings(&self, output: Option<&str>) -> WallpaperSettings {
+        output
+            .and_then(|name| self.outputs.get(name))
+            .filter(|settings| settings.wallpaper.is_some())
+            .cloned()
+            .unwrap_or_else(|| WallpaperSettings {
+                wallpaper: self.wallpaper.clone(),
+                scale: self.scale,
+                background: self.background,
+            })
+    }
+
+    pub fn set_settings(&mut self, output: Option<&str>, settings: WallpaperSettings) {
+        if let Some(name) = output {
+            self.outputs.insert(name.to_owned(), settings);
+        } else {
+            self.wallpaper = settings.wallpaper;
+            self.scale = settings.scale;
+            self.background = settings.background;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -138,6 +173,10 @@ pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
 
 pub fn write(path: &Path, config: &impl Serialize) -> Result<()> {
     let text = toml::to_string(config)?;
+    ensure!(
+        text.len() as u64 <= MAX_CONFIG_SIZE,
+        "Deskpaper configuration is too large"
+    );
     let parent = path.parent().context("configuration path has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -161,6 +200,7 @@ mod tests {
             wallpaper: Some(PathBuf::from("/tmp/wallpapers/Snow \"day\".png")),
             scale: Scale::Fit,
             background: "#2e3440".parse()?,
+            ..Config::default()
         };
         write(&path, &config)?;
         assert_eq!(load::<Config>(&path)?, config);
@@ -179,6 +219,23 @@ mod tests {
         assert_eq!(config.background.rgb(), [0, 0, 0]);
         assert!(toml::from_str::<Config>("background = '#é1234'").is_err());
         assert!(toml::from_str::<Config>("scale = 'stretch'").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn output_settings_round_trip_and_fall_back_to_default() -> Result<()> {
+        let mut config: Config = toml::from_str("wallpaper = '/tmp/default.png'")?;
+        let output = WallpaperSettings {
+            wallpaper: Some("/tmp/laptop.png".into()),
+            scale: Scale::Center,
+            background: "#2E3440".parse()?,
+        };
+        config.set_settings(Some("eDP-1"), output.clone());
+        let mut restored: Config = toml::from_str(&toml::to_string(&config)?)?;
+        assert_eq!(restored.settings(Some("eDP-1")), output);
+        assert_eq!(restored.settings(Some("DP-3")), restored.settings(None));
+        restored.outputs.remove("eDP-1");
+        assert_eq!(restored.settings(Some("eDP-1")), restored.settings(None));
         Ok(())
     }
 }

@@ -18,13 +18,15 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use calloop::channel;
+use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{Config, MAX_CONFIG_SIZE};
 
 // Legacy selections are absolute paths. The prefix cannot be confused with one.
 const APPLY_PREFIX: &str = "deskpaper-config\n";
 const SETTINGS_PREFIX: &str = "deskpaper-settings\n";
-const MAX_MESSAGE: u64 = 16 * 1024;
+const LAYOUT_PREFIX: &str = "deskpaper-layout\n";
+const MAX_MESSAGE: u64 = 3 * MAX_CONFIG_SIZE;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Session {
@@ -126,6 +128,14 @@ pub enum Update {
     Select(PathBuf),
     Apply(Config),
     ApplySettings(Config),
+    ApplyLayout { expected: Config, next: Config },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutUpdate {
+    expected: Config,
+    next: Config,
 }
 
 pub struct Request {
@@ -185,7 +195,11 @@ fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<
         message.len() as u64 <= MAX_MESSAGE,
         "Deskpaper update is too large"
     );
-    let update = if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
+    let update = if let Some(config) = message.strip_prefix(LAYOUT_PREFIX) {
+        let LayoutUpdate { expected, next } =
+            toml::from_str(config).context("read display wallpaper settings")?;
+        Update::ApplyLayout { expected, next }
+    } else if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
         Update::Apply(toml::from_str(config).context("read wallpaper settings")?)
     } else if let Some(config) = message.strip_prefix(SETTINGS_PREFIX) {
         Update::ApplySettings(toml::from_str(config).context("read wallpaper settings")?)
@@ -207,13 +221,15 @@ pub fn restore(stream: UnixStream) -> Result<()> {
     request(stream, "")
 }
 
-pub fn apply(stream: UnixStream, config: &Config, settings_only: bool) -> Result<()> {
-    let prefix = if settings_only {
-        SETTINGS_PREFIX
-    } else {
-        APPLY_PREFIX
-    };
-    let message = format!("{prefix}{}", toml::to_string(config)?);
+pub fn apply_layout(stream: UnixStream, expected: &Config, next: &Config) -> Result<()> {
+    #[derive(Serialize)]
+    struct LayoutUpdateRef<'a> {
+        expected: &'a Config,
+        next: &'a Config,
+    }
+
+    let layout = LayoutUpdateRef { expected, next };
+    let message = format!("{LAYOUT_PREFIX}{}", toml::to_string(&layout)?);
     request(stream, &message)
 }
 

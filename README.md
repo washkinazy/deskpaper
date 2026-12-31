@@ -17,16 +17,23 @@ wallpapers from immediate subfolders in the gallery. Select a thumbnail or use
 **Random** to choose an image from the current search results. The gallery
 highlights your selection and shows its filename in the footer.
 
-Use **Scaling** to choose how Deskpaper lays out the same image on each display.
+Choose **Default** in **Display** to edit the wallpaper shared by displays
+without their own settings. Choose a display to give it a separate image,
+scaling mode, and background color. **Use Default** clears that display's
+override. Deskpaper remembers overrides by display connector, such as `DP-1`,
+including when the display is disconnected.
+
+Use **Scaling** to choose how Deskpaper lays out the image.
 
 - **Crop** fills the display and trims the outer edges as needed. This is the default.
 - **Fit** preserves the full image and its aspect ratio.
 - **Center** keeps the image at its original pixel size and clips any overflow.
 
 Use **Background…** to choose the color for uncovered areas and transparent
-pixels. Enter a `#RRGGBB` value or adjust the color sliders. Click **Apply**
-to set the selected wallpaper and its appearance. You can also adjust the
-current wallpaper's appearance and click **Apply**.
+pixels. Enter a `#RRGGBB` value or adjust the color sliders. You can switch
+displays and browse other folders while making changes. **Apply** saves all
+pending changes together. Closing the gallery discards changes you haven't
+applied.
 
 Deskpaper saves the wallpaper, scaling, and background color in
 `${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` after a successful apply.
