@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/washkinazy/veil/compare/v0.4.0...v0.5.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename Veil to Deskpaper ([#16](https://github.com/washkinazy/veil/issues/16))
+
+### Features
+
+* rename Veil to Deskpaper ([#16](https://github.com/washkinazy/veil/issues/16)) ([ce09ff6](https://github.com/washkinazy/veil/commit/ce09ff6e99cda709c9cc6e1e4c14528d8a839b78))
+
 ## [0.4.0](https://github.com/washkinazy/veil/compare/v0.3.0...v0.4.0) (2026-12-31)
 
 
