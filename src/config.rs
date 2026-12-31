@@ -101,7 +101,7 @@ pub fn path() -> Result<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("set HOME or an absolute XDG_CONFIG_HOME")?;
     ensure!(home.is_absolute(), "the config directory must be absolute");
-    Ok(home.join("veil/config.toml"))
+    Ok(home.join("deskpaper/config.toml"))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -123,7 +123,7 @@ pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     };
     ensure!(
         file.metadata()?.is_file(),
-        "Veil configuration must be a regular file"
+        "Deskpaper configuration must be a regular file"
     );
     let mut text = String::new();
     file.take(MAX_CONFIG_SIZE + 1)
@@ -131,7 +131,7 @@ pub fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
         .with_context(|| format!("read {}", path.display()))?;
     ensure!(
         text.len() as u64 <= MAX_CONFIG_SIZE,
-        "Veil configuration is too large"
+        "Deskpaper configuration is too large"
     );
     toml::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn saves_and_reloads_a_wallpaper_and_appearance() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("veil/config.toml");
+        let path = directory.path().join("deskpaper/config.toml");
         assert_eq!(load::<Config>(&path)?, Config::default());
         let config = Config {
             wallpaper: Some(PathBuf::from("/tmp/wallpapers/Snow \"day\".png")),

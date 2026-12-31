@@ -1,13 +1,13 @@
-# Working on Veil
+# Working on Deskpaper
 
-Veil is a Rust wallpaper manager for Wayland. Target Fedora and standalone Niri
+Deskpaper is a Rust wallpaper manager for Wayland. Target Fedora and standalone Niri
 first. Read [README.md](README.md) for the agreed prototype scope and command
 behavior. Use the same branch, review, and validation pattern as Vigil. Adapt
 the application-specific guidance when starting the other desktop utilities.
 
 - Keep application code here and session startup and personal preferences in
   the dotfiles repository. Preserve unrelated work.
-- For the local prototype, use `just install` to install to `~/.local/bin/veil`.
+- For the local prototype, use `just install` to install to `~/.local/bin/deskpaper`.
   Add Fedora RPM and COPR publishing when the suite is ready for packaging.
 - Do not select a license or claim compatibility with untested compositors.
 
@@ -43,7 +43,7 @@ can auto-merge after validation. Release Please owns version bumps.
   resource use, scope runtime sockets to the user session, and return contextual
   errors from renderer paths.
 - Save the chosen wallpaper under
-  `${XDG_CONFIG_HOME:-$HOME/.config}/veil/config.toml` only after it can be loaded.
+  `${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` only after it can be loaded.
   Keep the last valid selection when a change fails or the picker is canceled.
   Keep user documentation and configuration examples aligned.
 - Keep `Cargo.lock` and document native dependencies. Use typed argument lists

@@ -1,11 +1,11 @@
-# Veil
+# Deskpaper
 
-Veil is a Wayland wallpaper manager with a GTK 4 gallery and a built-in
+Deskpaper is a Wayland wallpaper manager with a GTK 4 gallery and a built-in
 wallpaper renderer.
 
 ## Wallpaper gallery
 
-Run `veil` or open **Veil** from the application launcher. Choose a wallpaper
+Run `deskpaper` or open **Deskpaper** from the application launcher. Choose a wallpaper
 folder and scroll through its PNG and JPEG images. The gallery remembers that
 folder. The gallery follows the session’s GTK 4 settings, including the
 desktop settings portal on Wayland and your GTK 4 files under
@@ -17,7 +17,7 @@ wallpapers from immediate subfolders in the gallery. Select a thumbnail or use
 **Random** to choose an image from the current search results. The gallery
 highlights your selection and shows its filename in the footer.
 
-Use **Scaling** to choose how Veil lays out the same image on each display.
+Use **Scaling** to choose how Deskpaper lays out the same image on each display.
 
 - **Crop** fills the display and trims the outer edges as needed. This is the default.
 - **Fit** preserves the full image and its aspect ratio.
@@ -28,15 +28,15 @@ pixels. Enter a `#RRGGBB` value or adjust the color sliders. Click **Apply**
 to set the selected wallpaper and its appearance. You can also adjust the
 current wallpaper's appearance and click **Apply**.
 
-Veil saves the wallpaper, scaling, and background color in
-`${XDG_CONFIG_HOME:-$HOME/.config}/veil/config.toml` after a successful apply.
+Deskpaper saves the wallpaper, scaling, and background color in
+`${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` after a successful apply.
 Existing configurations with just a wallpaper path use Crop and black.
 The gallery stores its folder and **Sub-folders** setting in `gallery.toml` in
 the same directory. If no folder is saved, the gallery opens the current
 wallpaper's folder when available.
 
-`veil restore` loads the saved selection and runs the renderer in the
-foreground. If Veil is already rendering, it reloads the configuration.
+`deskpaper restore` loads the saved selection and runs the renderer in the
+foreground. If Deskpaper is already rendering, it reloads the configuration.
 
 ## Local development with Podman
 
@@ -52,7 +52,7 @@ just run
 The recipes reuse the image layers and keep Cargo downloads and build outputs
 in `target/podman/`. `just run` builds a debug executable in Podman and runs
 it in your desktop session. Run the executable on Fedora 45 or a host with
-compatible GTK 4, Wayland, and xkbcommon runtime libraries. Veil also needs a
+compatible GTK 4, Wayland, and xkbcommon runtime libraries. Deskpaper also needs a
 compositor with layer-shell support and an XDG Desktop Portal file chooser for
 selecting folders.
 
@@ -66,10 +66,10 @@ just install
 ```
 
 To restore the saved wallpaper at login, add this line to your Niri config
-when switching to Veil as your wallpaper renderer.
+when switching to Deskpaper as your wallpaper renderer.
 
 ```kdl
-spawn-at-startup "~/.local/bin/veil" "restore"
+spawn-at-startup "~/.local/bin/deskpaper" "restore"
 ```
 
 Run `just uninstall` to remove the installed binary and application launcher.
@@ -78,10 +78,10 @@ Run `just uninstall` to remove the installed binary and application launcher.
 
 ```sh
 sudo dnf copr enable washkinazy/vShell
-sudo dnf install veil
+sudo dnf install deskpaper
 ```
 
-The RPM installs `/usr/bin/veil`. Update a session command that points directly
+The RPM installs `/usr/bin/deskpaper`. Update a session command that points directly
 to a local build before switching it to the packaged executable.
 
 See [release and COPR setup](packaging/COPR.md).

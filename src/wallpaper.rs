@@ -36,7 +36,7 @@ pub fn load(path: &Path) -> Result<RgbaImage> {
     let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
     ensure!(
         matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),
-        "Veil supports PNG and JPEG wallpapers"
+        "Deskpaper supports PNG and JPEG wallpapers"
     );
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);

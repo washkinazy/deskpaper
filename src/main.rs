@@ -33,7 +33,7 @@ fn run() -> Result<()> {
                         break;
                     }
                     if Instant::now() >= deadline {
-                        bail!("the existing Veil renderer did not become ready");
+                        bail!("the existing Deskpaper renderer did not become ready");
                     }
                     thread::sleep(Duration::from_millis(50));
                 }
@@ -41,13 +41,13 @@ fn run() -> Result<()> {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!(
-                "Usage: veil [restore]\n\nWithout an argument, Veil opens the wallpaper gallery.\nrestore  Load saved wallpaper and keep the renderer running."
+                "Usage: deskpaper [restore]\n\nWithout an argument, Deskpaper opens the wallpaper gallery.\nrestore  Load saved wallpaper and keep the renderer running."
             );
         }
         [arg] if arg == "--version" || arg == "-V" => {
-            println!("veil {}", env!("CARGO_PKG_VERSION"))
+            println!("deskpaper {}", env!("CARGO_PKG_VERSION"))
         }
-        _ => bail!("usage: veil [restore]"),
+        _ => bail!("usage: deskpaper [restore]"),
     }
     Ok(())
 }
@@ -56,7 +56,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("veil: {err:#}");
+            eprintln!("deskpaper: {err:#}");
             ExitCode::FAILURE
         }
     }
