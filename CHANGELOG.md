@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/washkinazy/veil/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+
+### Features
+
+* publish Fedora packages through COPR ([#11](https://github.com/washkinazy/veil/issues/11)) ([3fcf8af](https://github.com/washkinazy/veil/commit/3fcf8af1ffbab1c2f86cc1d4991a671ba70d88ae))
+
 ## [0.2.0](https://github.com/washkinazy/veil/compare/v0.1.3...v0.2.0) (2026-12-31)
 
 
