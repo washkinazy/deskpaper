@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/washkinazy/deskpaper/compare/v0.5.0...v0.6.0) (2026-12-31)
+
+
+### Features
+
+* add per-monitor wallpapers and a Deskpaper icon ([#18](https://github.com/washkinazy/deskpaper/issues/18)) ([41d632f](https://github.com/washkinazy/deskpaper/commit/41d632f01004bfd83ce56d64c0264954b3e029cd))
+
 ## [0.5.0](https://github.com/washkinazy/veil/compare/v0.4.0...v0.5.0) (2026-12-31)
 
 
