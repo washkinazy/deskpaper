@@ -6,7 +6,7 @@ build: (_cargo "build" "--release" "--locked")
 
 install: build
     install -Dm755 "{{build_dir}}/release/deskpaper" "$HOME/.local/bin/deskpaper"
-    install -Dm644 deskpaper.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
+    install -Dm644 assets/deskpaper.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
     install -Dm644 assets/deskpaper.png "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps/deskpaper.png"
 
 uninstall:

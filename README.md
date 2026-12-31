@@ -1,15 +1,11 @@
 # Deskpaper
 
-Deskpaper is a Wayland wallpaper manager with a GTK 4 gallery and a built-in
-wallpaper renderer.
+Deskpaper is a Wayland wallpaper manager that follows your GTK 4 theme.
 
 ## Wallpaper gallery
 
-Run `deskpaper` or open **Deskpaper** from the application launcher. Choose a wallpaper
-folder and scroll through its PNG and JPEG images. The gallery remembers that
-folder. The gallery follows the session’s GTK 4 settings, including the
-desktop settings portal on Wayland and your GTK 4 files under
-`${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0`.
+Run `deskpaper` or open **Deskpaper** from the application launcher. Choose a
+wallpaper folder to browse its PNG and JPEG images.
 
 Search by filename, sort by name or modification date, and use **Refresh** to
 rescan after adding or replacing images. Check **Sub-folders** to include
@@ -38,9 +34,6 @@ applied.
 Deskpaper saves the wallpaper, scaling, and background color in
 `${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` after a successful apply.
 Existing configurations with just a wallpaper path use Crop and black.
-The gallery stores its folder and **Sub-folders** setting in `gallery.toml` in
-the same directory. If no folder is saved, the gallery opens the current
-wallpaper's folder when available.
 
 `deskpaper restore` loads the saved selection and runs the renderer in the
 foreground. If Deskpaper is already rendering, it reloads the configuration.
