@@ -29,7 +29,7 @@ fn run() -> Result<()> {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 loop {
                     if let Some(stream) = session.connect()? {
-                        session::request(stream, None)?;
+                        session::restore(stream)?;
                         break;
                     }
                     if Instant::now() >= deadline {

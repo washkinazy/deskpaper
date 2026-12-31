@@ -19,6 +19,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use calloop::channel;
 
+use crate::config::Config;
+
+// Legacy selections are absolute paths. The prefix cannot be confused with one.
+const APPLY_PREFIX: &str = "veil-config\n";
+const SETTINGS_PREFIX: &str = "veil-settings\n";
 const MAX_MESSAGE: u64 = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -116,8 +121,15 @@ pub struct Instance<'a> {
     bound: bool,
 }
 
+pub enum Update {
+    Restore,
+    Select(PathBuf),
+    Apply(Config),
+    ApplySettings(Config),
+}
+
 pub struct Request {
-    pub wallpaper: Option<PathBuf>,
+    pub update: Update,
     pub reply: mpsc::Sender<Result<()>>,
 }
 
@@ -166,39 +178,52 @@ impl Drop for Instance<'_> {
 fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let mut path = String::new();
-    stream.take(MAX_MESSAGE + 1).read_to_string(&mut path)?;
+    let mut message = String::new();
+    stream.take(MAX_MESSAGE + 1).read_to_string(&mut message)?;
     ensure!(
-        path.len() as u64 <= MAX_MESSAGE,
-        "wallpaper path is too long"
+        message.len() as u64 <= MAX_MESSAGE,
+        "Veil update is too large"
     );
-    let (reply, result) = mpsc::channel();
-    let wallpaper = if path.is_empty() {
-        None
+    let update = if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
+        Update::Apply(toml::from_str(config).context("read wallpaper settings")?)
+    } else if let Some(config) = message.strip_prefix(SETTINGS_PREFIX) {
+        Update::ApplySettings(toml::from_str(config).context("read wallpaper settings")?)
+    } else if message.is_empty() {
+        Update::Restore
     } else {
-        Some(PathBuf::from(path))
+        Update::Select(PathBuf::from(message))
     };
+    let (reply, result) = mpsc::channel();
     sender
-        .send(Request { wallpaper, reply })
+        .send(Request { update, reply })
         .map_err(|_| anyhow::anyhow!("renderer exited"))?;
     result
         .recv_timeout(IO_TIMEOUT)
         .context("wait for the renderer")?
 }
 
-pub fn request(mut stream: UnixStream, wallpaper: Option<&Path>) -> Result<()> {
+pub fn restore(stream: UnixStream) -> Result<()> {
+    request(stream, "")
+}
+
+pub fn apply(stream: UnixStream, config: &Config, settings_only: bool) -> Result<()> {
+    let prefix = if settings_only {
+        SETTINGS_PREFIX
+    } else {
+        APPLY_PREFIX
+    };
+    let message = format!("{prefix}{}", toml::to_string(config)?);
+    request(stream, &message)
+}
+
+fn request(mut stream: UnixStream, message: &str) -> Result<()> {
+    ensure!(
+        message.len() as u64 <= MAX_MESSAGE,
+        "Veil update is too large"
+    );
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.set_read_timeout(Some(IO_TIMEOUT + Duration::from_secs(1)))?;
-    if let Some(path) = wallpaper {
-        let path = path
-            .to_str()
-            .context("Veil requires a UTF-8 wallpaper path")?;
-        ensure!(
-            path.len() as u64 <= MAX_MESSAGE,
-            "wallpaper path is too long"
-        );
-        stream.write_all(path.as_bytes())?;
-    }
+    stream.write_all(message.as_bytes())?;
     stream.shutdown(Shutdown::Write)?;
     let mut response = String::new();
     stream

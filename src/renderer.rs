@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use calloop::{EventLoop, channel};
@@ -29,8 +29,8 @@ use wayland_client::{
 };
 
 use crate::{
-    config,
-    session::{Instance, Request},
+    config::{self, Config},
+    session::{Instance, Request, Update},
     wallpaper,
 };
 
@@ -49,8 +49,13 @@ struct Renderer {
     shm: Shm,
     pool: SlotPool,
     backgrounds: Vec<Output>,
-    image: Option<RgbaImage>,
+    wallpaper: Option<Wallpaper>,
     config_path: PathBuf,
+}
+
+struct Wallpaper {
+    image: RgbaImage,
+    config: Config,
 }
 
 pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
@@ -67,10 +72,10 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         pool: SlotPool::new(4096, &shm).context("allocate wallpaper buffer pool")?,
         shm,
         backgrounds: Vec::new(),
-        image: None,
+        wallpaper: None,
         config_path,
     };
-    if let Err(err) = state.update(None) {
+    if let Err(err) = state.update(Update::Restore) {
         eprintln!("veil: restore wallpaper: {err:#}");
     }
 
@@ -81,7 +86,7 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         .handle()
         .insert_source(requests, |event, _, renderer| {
             if let channel::Event::Msg(request) = event {
-                let result = renderer.update(request.wallpaper);
+                let result = renderer.update(request.update);
                 let _ = request.reply.send(result);
             }
         })
@@ -96,31 +101,49 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
 }
 
 impl Renderer {
-    fn update(&mut self, selection: Option<PathBuf>) -> Result<()> {
-        let path = match &selection {
-            Some(path) => Some(path.clone()),
-            None => config::load::<config::Config>(&self.config_path)?.wallpaper,
+    fn update(&mut self, update: Update) -> Result<()> {
+        let save = !matches!(update, Update::Restore);
+        let selection = match update {
+            Update::Restore => config::load::<Config>(&self.config_path)?,
+            Update::Select(path) => Config {
+                wallpaper: Some(path),
+                ..config::load::<Config>(&self.config_path)?
+            },
+            Update::Apply(selection) => selection,
+            Update::ApplySettings(selection) => {
+                ensure!(
+                    self.wallpaper
+                        .as_ref()
+                        .is_some_and(|current| current.config.wallpaper == selection.wallpaper),
+                    "the current wallpaper changed. Reopen Veil to edit its settings"
+                );
+                selection
+            }
         };
-        let Some(path) = path else { return Ok(()) };
+        let Some(path) = &selection.wallpaper else {
+            ensure!(!save, "choose a wallpaper before applying its settings");
+            return Ok(());
+        };
         ensure!(path.is_absolute(), "wallpaper path must be absolute");
-        let image = wallpaper::load(Path::new(&path))?;
+        let next = Wallpaper {
+            image: wallpaper::load(path)?,
+            config: selection,
+        };
 
         let buffers: Vec<_> = self
             .backgrounds
             .iter()
             .filter(|output| output.size.0 != 0 && output.size.1 != 0)
-            .map(|output| {
-                make_buffer(&mut self.pool, output, &image).map(|buffer| (output, buffer))
-            })
+            .map(|output| make_buffer(&mut self.pool, output, &next).map(|buffer| (output, buffer)))
             .collect::<Result<_>>()?;
 
-        if selection.is_some() {
-            config::save(&self.config_path, path)?;
+        if save {
+            config::write(&self.config_path, &next.config)?;
         }
         for (output, buffer) in buffers {
             attach(output, &buffer)?;
         }
-        self.image = Some(image);
+        self.wallpaper = Some(next);
         Ok(())
     }
 
@@ -129,8 +152,8 @@ impl Renderer {
         if output.size.0 == 0 || output.size.1 == 0 {
             return;
         }
-        if let Some(image) = &self.image {
-            let result = make_buffer(&mut self.pool, output, image)
+        if let Some(wallpaper) = &self.wallpaper {
+            let result = make_buffer(&mut self.pool, output, wallpaper)
                 .and_then(|buffer| attach(output, &buffer));
             if let Err(err) = result {
                 eprintln!("veil: render wallpaper: {err:#}");
@@ -139,7 +162,7 @@ impl Renderer {
     }
 }
 
-fn make_buffer(pool: &mut SlotPool, output: &Output, image: &RgbaImage) -> Result<Buffer> {
+fn make_buffer(pool: &mut SlotPool, output: &Output, wallpaper: &Wallpaper) -> Result<Buffer> {
     let scale = output.scale.max(1) as u32;
     let width = output
         .size
@@ -151,7 +174,8 @@ fn make_buffer(pool: &mut SlotPool, output: &Output, image: &RgbaImage) -> Resul
         .1
         .checked_mul(scale)
         .context("scaled output is too tall")?;
-    let image = wallpaper::fill(image, width, height)?;
+    let image = wallpaper::layout(&wallpaper.image, width, height, wallpaper.config.scale)?;
+    let background = wallpaper.config.background.rgb();
     let (buffer, canvas) = pool
         .create_buffer(
             width as i32,
@@ -161,10 +185,12 @@ fn make_buffer(pool: &mut SlotPool, output: &Output, image: &RgbaImage) -> Resul
         )
         .context("allocate a Wayland wallpaper buffer")?;
     for (dst, src) in canvas.as_chunks_mut::<4>().0.iter_mut().zip(image.pixels()) {
-        // Composite transparent pixels over black and write the Wayland XRGB byte order.
         let alpha = u16::from(src[3]);
-        let channel = |index: usize| (u16::from(src[index]) * alpha / 255) as u8;
-        *dst = [channel(2), channel(1), channel(0), 0xff];
+        let [r, g, b] = std::array::from_fn(|index| {
+            ((u16::from(src[index]) * alpha + u16::from(background[index]) * (255 - alpha)) / 255)
+                as u8
+        });
+        *dst = u32::from_be_bytes([0xff, r, g, b]).to_ne_bytes();
     }
     Ok(buffer)
 }

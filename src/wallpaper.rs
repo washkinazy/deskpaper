@@ -3,6 +3,8 @@ use std::{fs, io::BufReader, os::unix::fs::OpenOptionsExt, path::Path};
 use anyhow::{Context, Result, ensure};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 
+use crate::config::Scale;
+
 const MAX_DIMENSION: u32 = 16_384;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_FILE_SIZE: u64 = 128 * 1024 * 1024;
@@ -83,6 +85,49 @@ pub fn fill(image: &RgbaImage, width: u32, height: u32) -> Result<RgbaImage> {
     ))
 }
 
+pub fn layout(image: &RgbaImage, width: u32, height: u32, scale: Scale) -> Result<RgbaImage> {
+    check_size(image.width(), image.height())?;
+    check_size(width, height)?;
+    match scale {
+        Scale::Crop => fill(image, width, height),
+        Scale::Fit => {
+            let source_width = u64::from(image.width());
+            let source_height = u64::from(image.height());
+            let target_width = u64::from(width);
+            let target_height = u64::from(height);
+            let (fit_width, fit_height) =
+                if source_width * target_height > source_height * target_width {
+                    (
+                        width,
+                        (source_height * target_width / source_width).max(1) as u32,
+                    )
+                } else {
+                    (
+                        (source_width * target_height / source_height).max(1) as u32,
+                        height,
+                    )
+                };
+            let fitted =
+                imageops::resize(image, fit_width, fit_height, imageops::FilterType::Triangle);
+            if (fit_width, fit_height) == (width, height) {
+                Ok(fitted)
+            } else {
+                Ok(centered(&fitted, width, height))
+            }
+        }
+        Scale::Center => Ok(centered(image, width, height)),
+    }
+}
+
+fn centered(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let mut canvas = RgbaImage::new(width, height);
+    // Negative offsets let replace clip an image larger than the surface.
+    let x = (i64::from(width) - i64::from(image.width())) / 2;
+    let y = (i64::from(height) - i64::from(image.height())) / 2;
+    imageops::replace(&mut canvas, image, x, y);
+    canvas
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,9 +136,39 @@ mod tests {
     #[test]
     fn center_crops_before_scaling() -> Result<()> {
         let image = RgbaImage::from_fn(6, 2, |x, _| Rgba([x as u8, 0, 0, 255]));
-        let output = fill(&image, 2, 2)?;
+        let output = layout(&image, 2, 2, Scale::Crop)?;
         assert_eq!(output.get_pixel(0, 0)[0], 2);
         assert_eq!(output.get_pixel(1, 0)[0], 3);
+        Ok(())
+    }
+
+    #[test]
+    fn fit_preserves_aspect_ratio_and_centers_on_both_axes() -> Result<()> {
+        let color = Rgba([120, 80, 40, 128]);
+        for (source, margins) in [((12, 4), (0, 2)), ((1, 3), (2, 0))] {
+            let image = RgbaImage::from_pixel(source.0, source.1, color);
+            let output = layout(&image, 6, 6, Scale::Fit)?;
+            for (x, y, pixel) in output.enumerate_pixels() {
+                let inside = (margins.0..6 - margins.0).contains(&x)
+                    && (margins.1..6 - margins.1).contains(&y);
+                assert_eq!(*pixel, if inside { color } else { Rgba([0; 4]) });
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn center_keeps_native_pixels_and_clips_only_the_overflowing_axis() -> Result<()> {
+        let image = RgbaImage::from_fn(5, 2, |x, y| Rgba([x as u8, y as u8, 0, 200]));
+        let output = layout(&image, 3, 4, Scale::Center)?;
+        for (x, y, pixel) in output.enumerate_pixels() {
+            let expected = if (1..3).contains(&y) {
+                *image.get_pixel(x + 1, y - 1)
+            } else {
+                Rgba([0; 4])
+            };
+            assert_eq!(*pixel, expected);
+        }
         Ok(())
     }
 
@@ -103,6 +178,8 @@ mod tests {
         fs::write(file.path(), b"not a PNG")?;
         assert!(load(file.path()).is_err());
         assert!(check_size(MAX_DIMENSION, MAX_DIMENSION).is_err());
+        assert!(layout(&RgbaImage::new(0, 1), 1, 1, Scale::Fit).is_err());
+        assert!(layout(&RgbaImage::new(1, 1), 0, 1, Scale::Center).is_err());
         Ok(())
     }
 }
