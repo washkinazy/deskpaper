@@ -21,11 +21,11 @@ the application-specific guidance when starting the other desktop utilities.
 3. Test and review the diff for correctness, security, and maintainability.
    Assign testing and final audit to separate agents where available. Address
    findings and rerun the affected checks.
-4. Open a draft PR against `main` with a
-   Conventional Commit title, a change summary, and validation results. Mark it
-   ready after the required checks pass on the reviewed head. If the base
-   advances, update the branch and rerun validation. Confirm the merge and sync
-   local `main` before calling the PR complete.
+4. Open a regular PR against `main` with a Conventional Commit title, a change
+   summary, and validation results. Use a draft only when explicitly requested.
+   Verify that required checks pass on the reviewed head. If the base advances,
+   update the branch and rerun validation. Confirm the merge and sync local
+   `main` before calling the PR complete.
 
 The main ruleset requires the `CI` check. Markdown-only changes run a
 lightweight gate and skip builds, tests, and Release Please. Mixed changes
