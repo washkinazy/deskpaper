@@ -31,9 +31,13 @@ displays and browse other folders while making changes. **Apply** saves all
 pending changes together. Closing the gallery discards changes you haven't
 applied.
 
-Deskpaper saves the wallpaper, scaling, and background color in
+Deskpaper saves wallpaper paths, scaling, and background colors in
 `${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` after a successful apply.
-Existing configurations with just a wallpaper path use Crop and black.
+The file requires `version = 1` at the top level. A wallpaper path without
+appearance settings uses Crop and black. If a file is unversioned, uses another
+version, or has invalid settings, the gallery shows an error and disables
+Apply. Run Deskpaper from a terminal to see the path and the specific error.
+Fix the file or move it aside, then reopen the gallery.
 
 `deskpaper restore` loads the saved selection and runs the renderer in the
 foreground. If Deskpaper is already rendering, it reloads the configuration.
@@ -55,6 +59,16 @@ it in your desktop session. Run the executable on Fedora 45 or a host with
 compatible GTK 4, Wayland, and xkbcommon runtime libraries. Deskpaper also needs a
 compositor with layer-shell support and an XDG Desktop Portal file chooser for
 selecting folders.
+
+If the folder picker does not open, check that your session has a portal
+backend that provides FileChooser. If the wallpaper does not appear, run
+`deskpaper restore` from a terminal in your Wayland session to see renderer
+errors. Check that the compositor supports layer shell and the saved PNG or
+JPEG is still readable. If an image has moved, reopen the gallery and apply
+its new location. If a display-specific image cannot be read, Deskpaper tries
+the default wallpaper for that display.
+If the gallery reports an unsupported renderer request after an upgrade,
+restart the Deskpaper renderer and reopen the gallery.
 
 ## Local installation
 

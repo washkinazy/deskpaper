@@ -1,9 +1,11 @@
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
     time::Instant,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use calloop::{EventLoop, channel};
 use calloop_wayland_source::WaylandSource;
 use image::RgbaImage;
@@ -45,6 +47,7 @@ struct Output {
     scale: i32,
     mapped: bool,
     using_fallback: bool,
+    dirty: bool,
 }
 
 struct Renderer {
@@ -53,12 +56,59 @@ struct Renderer {
     compositor: CompositorState,
     layer_shell: LayerShell,
     shm: Shm,
-    pool: SlotPool,
     backgrounds: Vec<Output>,
     selection: Config,
-    source: SourceImage,
     config_path: PathBuf,
+    jobs: mpsc::Sender<RenderJob>,
+    pending: Option<Request>,
+    rendering: bool,
+    output_revision: u64,
 }
+
+// Only one job is sent at a time. Output events coalesce while it runs.
+type RenderJob = Box<dyn FnOnce(&mut SlotPool, &mut SourceImage) -> Completion + Send>;
+
+struct OutputSpec {
+    name: Option<String>,
+    size: (u32, u32),
+    scale: i32,
+    using_fallback: bool,
+}
+
+impl From<&Output> for OutputSpec {
+    fn from(output: &Output) -> Self {
+        Self {
+            name: output.name.clone(),
+            size: output.size,
+            scale: output.scale,
+            using_fallback: output.using_fallback,
+        }
+    }
+}
+
+struct PreparedSurface {
+    buffer: Option<Buffer>,
+    using_fallback: bool,
+}
+
+struct PreparedUpdate {
+    saved: Config,
+    selection: Config,
+    restore: bool,
+    surfaces: Vec<(usize, PreparedSurface)>,
+}
+
+struct Completion {
+    output_revision: u64,
+    result: RenderResult,
+}
+
+enum RenderResult {
+    Draw(usize, Result<PreparedSurface>),
+    Update(Request, Result<Box<PreparedUpdate>>),
+}
+
+const MAX_PREPARED_PIXELS: u64 = 64 * 1024 * 1024;
 
 // Keep one decoded source for redraws. Disconnected outputs can have saved
 // overrides without keeping their images in memory.
@@ -72,6 +122,8 @@ impl SourceImage {
     fn load(&mut self, path: &Path) -> Result<&RgbaImage> {
         if self.path.as_deref() != Some(path) {
             ensure!(path.is_absolute(), "wallpaper path must be absolute");
+            self.path = None;
+            self.image = RgbaImage::default();
             self.image = wallpaper::load(path)?;
             self.path = Some(path.to_path_buf());
         }
@@ -84,22 +136,38 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
     let (globals, queue) = registry_queue_init(&conn).context("read Wayland globals")?;
     let handle = queue.handle();
     let shm = Shm::bind(&globals, &handle).context("bind Wayland shared memory")?;
-    let selection = config::load(&config_path).unwrap_or_else(|err| {
+    let selection = config::load_selection(&config_path).unwrap_or_else(|err| {
         eprintln!("deskpaper: restore wallpaper: {err:#}");
         Config::default()
     });
+    let mut pool = SlotPool::new(4096, &shm).context("allocate wallpaper buffer pool")?;
+    let (jobs, work) = mpsc::channel::<RenderJob>();
+    let (completed, completions) = channel::channel::<Completion>();
+    thread::Builder::new()
+        .name("deskpaper-render".into())
+        .spawn(move || {
+            let mut source = SourceImage::default();
+            for job in work {
+                if completed.send(job(&mut pool, &mut source)).is_err() {
+                    break;
+                }
+            }
+        })
+        .context("start the wallpaper rendering worker")?;
     let mut state = Renderer {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &handle),
         compositor: CompositorState::bind(&globals, &handle)
             .context("bind the Wayland compositor")?,
         layer_shell: LayerShell::bind(&globals, &handle).context("bind Wayland layer shell")?,
-        pool: SlotPool::new(4096, &shm).context("allocate wallpaper buffer pool")?,
         shm,
         backgrounds: Vec::new(),
         selection,
-        source: SourceImage::default(),
         config_path,
+        jobs,
+        pending: None,
+        rendering: false,
+        output_revision: 0,
     };
     let mut event_loop: EventLoop<Renderer> =
         EventLoop::try_new().context("start the renderer event loop")?;
@@ -108,189 +176,302 @@ pub fn run(config_path: PathBuf, mut instance: Instance<'_>) -> Result<()> {
         .handle()
         .insert_source(requests, |event, _, renderer| {
             if let channel::Event::Msg(request) = event {
-                let result = renderer.update(request.update, request.deadline);
-                let _ = request.reply.send(result);
+                renderer.enqueue(request);
             }
         })
         .map_err(|err| anyhow::anyhow!("listen for wallpaper updates: {err}"))?;
+    let signal = event_loop.get_signal();
+    event_loop
+        .handle()
+        .insert_source(completions, move |event, _, renderer| match event {
+            channel::Event::Msg(completion) => renderer.complete(completion),
+            channel::Event::Closed => {
+                signal.stop();
+            }
+        })
+        .map_err(|err| anyhow::anyhow!("listen for prepared wallpapers: {err}"))?;
     WaylandSource::new(conn, queue)
         .insert(event_loop.handle())
         .map_err(|err| anyhow::anyhow!("listen for Wayland events: {err}"))?;
     instance.listen(sender)?;
     event_loop
-        .run(None, &mut state, |_| {})
-        .context("dispatch wallpaper events")
+        .run(None, &mut state, Renderer::schedule)
+        .context("dispatch wallpaper events")?;
+    bail!("wallpaper rendering worker stopped")
 }
 
 impl Renderer {
-    fn update(&mut self, update: Update, deadline: Instant) -> Result<()> {
-        ensure_request_active(deadline)?;
-        let saved: Config = config::load(&self.config_path)?;
-        let selection = match update {
-            Update::Restore => return self.restore(saved, deadline),
-            Update::Select(path) => Config {
-                wallpaper: Some(path),
-                ..saved.clone()
-            },
-            Update::Apply(selection) => Config {
-                outputs: saved.outputs.clone(),
-                ..selection
-            },
-            Update::ApplySettings(selection) => {
-                ensure!(
-                    selection.wallpaper.is_some()
-                        && selection.wallpaper == self.selection.wallpaper
-                        && selection.wallpaper == saved.wallpaper,
-                    "the current wallpaper changed. Reopen Deskpaper to edit its settings"
-                );
-                Config {
-                    outputs: saved.outputs.clone(),
-                    ..selection
-                }
-            }
-            Update::ApplyLayout { expected, next } => {
-                ensure!(
-                    saved == expected,
-                    "the saved wallpapers changed. Reopen Deskpaper to edit them"
-                );
-                next
-            }
-        };
-        self.apply(&saved, selection, deadline)
+    fn enqueue(&mut self, request: Request) {
+        if self.pending.is_some() {
+            let _ = request.reply.send(Err(anyhow::anyhow!(
+                "another wallpaper update is waiting. Try again"
+            )));
+        } else {
+            self.pending = Some(request);
+        }
     }
 
-    fn restore(&mut self, saved: Config, deadline: Instant) -> Result<()> {
-        let mut source = SourceImage::default();
-        let mut error = None;
-        let default = saved
-            .wallpaper
-            .as_ref()
-            .filter(|_| !self.backgrounds.is_empty());
-        let overrides = self.backgrounds.iter().filter_map(|output| {
-            saved
-                .outputs
-                .get(output.name.as_deref()?)?
-                .wallpaper
-                .as_ref()
-        });
-        let paths = default.into_iter().chain(overrides);
-        for path in paths {
-            ensure_request_active(deadline)?;
-            match source.load(path) {
-                Ok(_) => {
-                    error = None;
-                    break;
-                }
-                Err(err) => {
-                    error.get_or_insert(err);
-                }
-            }
-        }
-        if let Some(err) = error {
-            return Err(err)
-                .context("none of the wallpapers for connected displays could be loaded");
-        }
-        ensure_request_active(deadline)?;
-        self.selection = saved;
-        self.source = source;
-        for index in 0..self.backgrounds.len() {
-            self.draw(index);
-        }
-        Ok(())
-    }
-
-    fn apply(&mut self, saved: &Config, selection: Config, deadline: Instant) -> Result<()> {
-        ensure_request_active(deadline)?;
-        let mut source = SourceImage::default();
-        if saved.settings(None) != selection.settings(None)
-            && let Some(path) = &selection.wallpaper
-        {
-            source.load(path).context("load the default wallpaper")?;
-        }
-        for (name, settings) in &selection.outputs {
-            if saved.outputs.get(name) != Some(settings) {
-                ensure_request_active(deadline)?;
-                let path = settings
-                    .wallpaper
-                    .as_deref()
-                    .with_context(|| format!("choose a wallpaper for {name}"))?;
-                source
-                    .load(path)
-                    .with_context(|| format!("load the wallpaper for {name}"))?;
-            }
-        }
-
-        // Prepare every affected surface before saving. A bad image or buffer
-        // allocation leaves all existing surfaces and the saved settings alone.
-        let default = selection.settings(None);
-        let default_changed = default != self.selection.settings(None);
-        let buffers: Vec<_> = self
-            .backgrounds
-            .iter()
-            .enumerate()
-            .filter(|(_, output)| output.size.0 != 0 && output.size.1 != 0)
-            .filter_map(|(index, output)| {
-                let name = output.name.as_deref();
-                let settings = selection.settings(name);
-                if settings != self.selection.settings(name) {
-                    Some((index, output, settings, false))
-                } else if output.using_fallback && default_changed {
-                    Some((index, output, default.clone(), true))
-                } else {
-                    None
-                }
-            })
-            .map(|(index, output, settings, using_fallback)| {
-                ensure_request_active(deadline)?;
-                render_buffer(&mut self.pool, &mut source, output, &settings)
-                    .map(|buffer| (index, buffer, using_fallback))
-            })
-            .collect::<Result<_>>()?;
-
-        ensure_request_active(deadline)?;
-        config::write(&self.config_path, &selection)?;
-        for (index, buffer, using_fallback) in buffers {
-            let output = &mut self.backgrounds[index];
-            output.present(buffer.as_ref())?;
-            output.using_fallback = using_fallback;
-        }
-        self.selection = selection;
-        if source.path.is_some() {
-            self.source = source;
-        }
-        Ok(())
-    }
-
-    fn draw(&mut self, index: usize) {
-        let output = &mut self.backgrounds[index];
-        if output.size.0 == 0 || output.size.1 == 0 {
+    fn schedule(&mut self) {
+        if self.rendering {
             return;
         }
-        let default = self.selection.settings(None);
-        let override_settings = output
-            .name
-            .as_deref()
-            .and_then(|name| self.selection.outputs.get(name))
-            .filter(|settings| settings.wallpaper.is_some());
-        let mut buffer = render_buffer(
-            &mut self.pool,
-            &mut self.source,
-            output,
-            override_settings.unwrap_or(&default),
-        );
-        let using_fallback = buffer.is_err() && override_settings.is_some();
-        if let Err(error) = &buffer
-            && override_settings.is_some()
+        let output_revision = self.output_revision;
+        let job: RenderJob = if let Some(request) = self.pending.take() {
+            let current = self.selection.clone();
+            let config_path = self.config_path.clone();
+            let outputs: Vec<_> = self.backgrounds.iter().map(OutputSpec::from).collect();
+            Box::new(move |pool, source| {
+                // A restore or apply must see files changed since the previous draw.
+                *source = SourceImage::default();
+                let result =
+                    prepare_update(pool, source, &config_path, &current, &outputs, &request)
+                        .map(Box::new);
+                Completion {
+                    output_revision,
+                    result: RenderResult::Update(request, result),
+                }
+            })
+        } else if let Some(index) = self
+            .backgrounds
+            .iter()
+            .position(|output| output.dirty && output.size.0 != 0 && output.size.1 != 0)
         {
-            if let Some(name) = &output.name {
-                eprintln!("deskpaper: render wallpaper for {name}: {error:#}");
+            let output = &mut self.backgrounds[index];
+            output.dirty = false;
+            let output = OutputSpec::from(&*output);
+            let settings = self.selection.settings(output.name.as_deref());
+            let default = self.selection.settings(None);
+            Box::new(move |pool, source| Completion {
+                output_revision,
+                result: RenderResult::Draw(
+                    index,
+                    prepare_draw(pool, source, &output, &settings, &default),
+                ),
+            })
+        } else {
+            return;
+        };
+        // A stopped worker closes the completion channel and exits the event loop.
+        self.rendering = self.jobs.send(job).is_ok();
+    }
+
+    fn complete(&mut self, completion: Completion) {
+        self.rendering = false;
+        let stale = completion.output_revision != self.output_revision;
+        match completion.result {
+            RenderResult::Draw(_, _) if stale => {
+                // The output index may have changed while the job was running.
+                for output in &mut self.backgrounds {
+                    output.dirty = true;
+                }
             }
-            buffer = render_buffer(&mut self.pool, &mut self.source, output, &default);
+            RenderResult::Draw(index, surface) => {
+                let output = &mut self.backgrounds[index];
+                if let Err(error) = surface.and_then(|surface| output.present(surface)) {
+                    eprintln!("deskpaper: render wallpaper: {error:#}");
+                }
+            }
+            RenderResult::Update(request, prepared) => {
+                let active = ensure_request_active(request.deadline);
+                if stale && active.is_ok() && self.pending.is_none() {
+                    self.pending = Some(request);
+                    return;
+                }
+                let result = active.and_then(|()| {
+                    ensure!(
+                        !stale,
+                        "the displays changed while preparing wallpapers. Try again"
+                    );
+                    self.apply_prepared(*prepared?, request.deadline)
+                });
+                let _ = request.reply.send(result);
+            }
         }
-        match buffer.and_then(|buffer| output.present(buffer.as_ref())) {
-            Ok(()) => output.using_fallback = using_fallback,
-            Err(error) => eprintln!("deskpaper: render wallpaper: {error:#}"),
+    }
+
+    fn apply_prepared(&mut self, update: PreparedUpdate, deadline: Instant) -> Result<()> {
+        if !update.restore {
+            config::write_selection(
+                &self.config_path,
+                &update.saved,
+                &update.selection,
+                deadline,
+            )?;
         }
+        self.selection = update.selection;
+        for (index, surface) in update.surfaces {
+            let output = &mut self.backgrounds[index];
+            if let Err(error) = output.present(surface) {
+                // Saving has already succeeded. Retry presentation on this output.
+                output.dirty = true;
+                eprintln!("deskpaper: present wallpaper: {error:#}");
+            }
+        }
+        Ok(())
+    }
+
+    fn redraw(&mut self, index: usize) {
+        self.backgrounds[index].dirty = true;
+        self.output_revision += 1;
+    }
+}
+
+fn prepare_update(
+    pool: &mut SlotPool,
+    source: &mut SourceImage,
+    config_path: &Path,
+    current: &Config,
+    outputs: &[OutputSpec],
+    request: &Request,
+) -> Result<PreparedUpdate> {
+    let deadline = request.deadline;
+    ensure_request_active(deadline)?;
+    let saved = config::load_selection(config_path)?;
+    let restore = matches!(request.update, Update::Restore);
+    let selection = match &request.update {
+        Update::Restore => saved.clone(),
+        Update::ApplyLayout { expected, next } => {
+            ensure!(
+                &saved == expected,
+                "the saved wallpapers changed. Reopen Deskpaper to edit them"
+            );
+            next.clone()
+        }
+    };
+
+    if restore {
+        validate_restore(source, &selection, outputs, deadline)?;
+    } else {
+        validate_changes(source, &saved, &selection, deadline)?;
+    }
+
+    let default = selection.settings(None);
+    let default_changed = default != current.settings(None);
+    let mut prepared_pixels = 0;
+    let mut surfaces = Vec::new();
+    for (index, output) in outputs.iter().enumerate() {
+        if output.size.0 == 0 || output.size.1 == 0 {
+            continue;
+        }
+        let name = output.name.as_deref();
+        let settings = selection.settings(name);
+        let (settings, using_fallback) = if restore || settings != current.settings(name) {
+            (settings, false)
+        } else if output.using_fallback && default_changed {
+            (default.clone(), true)
+        } else {
+            continue;
+        };
+        ensure_request_active(deadline)?;
+        if settings.wallpaper.is_some() || (restore && default.wallpaper.is_some()) {
+            let (width, height) = output.pixel_size()?;
+            prepared_pixels += u64::from(width) * u64::from(height);
+            ensure!(
+                prepared_pixels <= MAX_PREPARED_PIXELS,
+                "the wallpaper update exceeds the combined display size limit"
+            );
+        }
+        let surface = if restore {
+            match prepare_draw(pool, source, output, &settings, &default) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    eprintln!("deskpaper: restore wallpaper: {error:#}");
+                    continue;
+                }
+            }
+        } else {
+            PreparedSurface {
+                buffer: render_buffer(pool, source, output, &settings)?,
+                using_fallback,
+            }
+        };
+        surfaces.push((index, surface));
+    }
+    Ok(PreparedUpdate {
+        saved,
+        selection,
+        restore,
+        surfaces,
+    })
+}
+
+fn validate_restore(
+    source: &mut SourceImage,
+    selection: &Config,
+    outputs: &[OutputSpec],
+    deadline: Instant,
+) -> Result<()> {
+    let default = selection.wallpaper.as_ref().filter(|_| !outputs.is_empty());
+    let overrides = outputs.iter().filter_map(|output| {
+        selection
+            .outputs
+            .get(output.name.as_deref()?)?
+            .wallpaper
+            .as_ref()
+    });
+    let mut first_error = None;
+    for path in default.into_iter().chain(overrides) {
+        ensure_request_active(deadline)?;
+        match source.load(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        bail!("none of the wallpapers for connected displays could be loaded: {error:#}");
+    }
+    Ok(())
+}
+
+fn validate_changes(
+    source: &mut SourceImage,
+    saved: &Config,
+    selection: &Config,
+    deadline: Instant,
+) -> Result<()> {
+    if saved.settings(None) != selection.settings(None)
+        && let Some(path) = &selection.wallpaper
+    {
+        source.load(path).context("load the default wallpaper")?;
+    }
+    for (name, settings) in &selection.outputs {
+        if saved.outputs.get(name) != Some(settings) {
+            ensure_request_active(deadline)?;
+            let path = settings
+                .wallpaper
+                .as_deref()
+                .with_context(|| format!("choose a wallpaper for {name}"))?;
+            source
+                .load(path)
+                .with_context(|| format!("load the wallpaper for {name}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare_draw(
+    pool: &mut SlotPool,
+    source: &mut SourceImage,
+    output: &OutputSpec,
+    settings: &WallpaperSettings,
+    default: &WallpaperSettings,
+) -> Result<PreparedSurface> {
+    match render_buffer(pool, source, output, settings) {
+        Ok(buffer) => Ok(PreparedSurface {
+            buffer,
+            using_fallback: false,
+        }),
+        Err(error) if settings != default => {
+            let name = output.name.as_deref().unwrap_or("unnamed display");
+            eprintln!("deskpaper: render wallpaper for {name}: {error:#}");
+            Ok(PreparedSurface {
+                buffer: render_buffer(pool, source, output, default)?,
+                using_fallback: true,
+            })
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -302,27 +483,35 @@ fn ensure_request_active(deadline: Instant) -> Result<()> {
     Ok(())
 }
 
+impl OutputSpec {
+    fn pixel_size(&self) -> Result<(u32, u32)> {
+        let scale = self.scale.max(1) as u32;
+        let width = self
+            .size
+            .0
+            .checked_mul(scale)
+            .context("scaled output is too wide")?;
+        let height = self
+            .size
+            .1
+            .checked_mul(scale)
+            .context("scaled output is too tall")?;
+        wallpaper::check_size(width, height)?;
+        Ok((width, height))
+    }
+}
+
 fn render_buffer(
     pool: &mut SlotPool,
     source: &mut SourceImage,
-    output: &Output,
+    output: &OutputSpec,
     settings: &WallpaperSettings,
 ) -> Result<Option<Buffer>> {
     let Some(path) = &settings.wallpaper else {
         return Ok(None);
     };
+    let (width, height) = output.pixel_size()?;
     let image = source.load(path)?;
-    let scale = output.scale.max(1) as u32;
-    let width = output
-        .size
-        .0
-        .checked_mul(scale)
-        .context("scaled output is too wide")?;
-    let height = output
-        .size
-        .1
-        .checked_mul(scale)
-        .context("scaled output is too tall")?;
     let image = wallpaper::layout(image, width, height, settings.scale)?;
     let background = settings.background.rgb();
     let (buffer, canvas) = pool
@@ -345,9 +534,9 @@ fn render_buffer(
 }
 
 impl Output {
-    fn present(&mut self, buffer: Option<&Buffer>) -> Result<()> {
+    fn present(&mut self, prepared: PreparedSurface) -> Result<()> {
         let surface = self.layer.wl_surface();
-        if let Some(buffer) = buffer {
+        if let Some(buffer) = prepared.buffer {
             surface.set_buffer_scale(self.scale);
             buffer
                 .attach_to(surface)
@@ -364,6 +553,8 @@ impl Output {
             self.size = (0, 0);
             configure_layer(&self.layer);
         }
+        self.using_fallback = prepared.using_fallback;
+        self.dirty = false;
         Ok(())
     }
 }
@@ -410,7 +601,9 @@ impl OutputHandler for Renderer {
             scale,
             mapped: false,
             using_fallback: false,
+            dirty: true,
         });
+        self.output_revision += 1;
     }
 
     fn update_output(
@@ -427,7 +620,7 @@ impl OutputHandler for Renderer {
             && self.backgrounds[index].name != info.name
         {
             self.backgrounds[index].name = info.name;
-            self.draw(index);
+            self.redraw(index);
         }
     }
 
@@ -439,12 +632,14 @@ impl OutputHandler for Renderer {
     ) {
         self.backgrounds
             .retain(|background| background.output != output);
+        self.output_revision += 1;
     }
 }
 
 impl LayerShellHandler for Renderer {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         self.backgrounds.retain(|output| &output.layer != layer);
+        self.output_revision += 1;
     }
 
     fn configure(
@@ -461,7 +656,7 @@ impl LayerShellHandler for Renderer {
             .position(|output| &output.layer == layer)
         {
             self.backgrounds[index].size = configure.new_size;
-            self.draw(index);
+            self.redraw(index);
         }
     }
 }
@@ -480,7 +675,7 @@ impl CompositorHandler for Renderer {
             .position(|output| output.layer.wl_surface() == surface)
         {
             self.backgrounds[index].scale = factor.max(1);
-            self.draw(index);
+            self.redraw(index);
         }
     }
     fn transform_changed(
@@ -525,3 +720,62 @@ impl ProvidesRegistryState for Renderer {
 
 delegate_dispatch2!(Renderer);
 delegate_registry!(Renderer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn apply_validates_changed_wallpapers_even_for_disconnected_outputs() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("disconnected.png");
+        let saved = Config::default();
+        let mut selection = saved.clone();
+        selection.set_settings(
+            Some("DP-2"),
+            WallpaperSettings {
+                wallpaper: Some(path.clone()),
+                ..WallpaperSettings::default()
+            },
+        );
+        let mut source = SourceImage::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(validate_changes(&mut source, &saved, &selection, deadline).is_err());
+        RgbaImage::new(1, 1).save(&path)?;
+        validate_changes(&mut source, &saved, &selection, deadline)
+    }
+
+    #[test]
+    fn restore_can_keep_a_valid_default_when_an_override_is_missing() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let default_path = directory.path().join("default.png");
+        let override_path = directory.path().join("override.png");
+        RgbaImage::new(1, 1).save(&default_path)?;
+        let mut selection = Config {
+            wallpaper: Some(default_path.clone()),
+            ..Config::default()
+        };
+        selection.set_settings(
+            Some("DP-2"),
+            WallpaperSettings {
+                wallpaper: Some(override_path),
+                ..WallpaperSettings::default()
+            },
+        );
+        let outputs = [OutputSpec {
+            name: Some("DP-2".into()),
+            size: (32, 32),
+            scale: 1,
+            using_fallback: false,
+        }];
+        let mut source = SourceImage::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        validate_restore(&mut source, &selection, &outputs, deadline)?;
+        std::fs::remove_file(default_path)?;
+        assert!(
+            validate_restore(&mut SourceImage::default(), &selection, &outputs, deadline).is_err()
+        );
+        Ok(())
+    }
+}
