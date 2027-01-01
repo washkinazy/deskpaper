@@ -7,9 +7,31 @@ the application-specific guidance when starting the other desktop utilities.
 
 - Keep application code here and session startup and personal preferences in
   the dotfiles repository. Preserve unrelated work.
-- For the local prototype, use `just install` to install to `~/.local/bin/deskpaper`.
-  Add Fedora RPM and COPR publishing when the suite is ready for packaging.
+- Use `just install` to install a local development build. End users can install
+  the Fedora RPM from the COPR listed in the README.
 - Do not select a license or claim compatibility with untested compositors.
+
+## README pattern
+
+Use [Deskpaper's README](README.md) as the example. Other repos can reference
+this section and adapt the headings, commands, and requirements to their app.
+
+- Start with one sentence that names the app's job and any platform or desktop
+  integration that matters to a user. For a GTK 4 app, describe how it follows
+  the user's theme. Put toolkit internals in developer documentation when needed.
+- Put day-to-day usage first. Show how to open the app and explain controls and
+  commands in the order users encounter them. Document saved settings, config
+  paths, and startup behavior when users need that information to take action.
+  Leave out routine UI state such as the last folder and where it is stored.
+- Keep local development, local installation, and distro packages in separate
+  sections when the project supports them. Show the host tools and commands
+  needed for the local dev loop. Keep the native build dependency list in the
+  Containerfile or Dockerfile for container builds. Call out host runtime
+  requirements that matter when running the result.
+- Show the package repository and install command in the distro section. Link
+  to separate release automation guidance. Keep existing development and
+  install sections intact when editing the app overview or usage. Update those
+  sections when the commands or requirements they document change.
 
 ## Branch and review workflow
 
@@ -46,10 +68,10 @@ can auto-merge after validation. Release Please owns version bumps.
   `${XDG_CONFIG_HOME:-$HOME/.config}/deskpaper/config.toml` only after it can be loaded.
   Keep the last valid selection when a change fails or the picker is canceled.
   Keep user documentation and configuration examples aligned.
-- Keep `Cargo.lock` and document native dependencies. Use typed argument lists
-  for subprocesses. Keep first-party Rust free of unsafe code unless an
-  integration needs a narrowly scoped, reviewed exception with documented
-  invariants.
+- Keep `Cargo.lock` and declare native build dependencies in the Containerfile.
+  Use typed argument lists for subprocesses. Keep first-party Rust free of unsafe
+  code unless an integration needs a narrowly scoped, reviewed exception with
+  documented invariants.
 
 ## Validation
 
