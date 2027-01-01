@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4](https://github.com/washkinazy/deskpaper/compare/v0.6.3...v0.6.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* focus the existing Deskpaper gallery ([#31](https://github.com/washkinazy/deskpaper/issues/31)) ([9e62f06](https://github.com/washkinazy/deskpaper/commit/9e62f0696e42e93dbe86201b89605cc6fd141cfe))
+
 ## [0.6.3](https://github.com/washkinazy/deskpaper/compare/v0.6.2...v0.6.3) (2027-01-01)
 
 
