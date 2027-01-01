@@ -13,8 +13,7 @@ the application-specific guidance when starting the other desktop utilities.
 
 ## README pattern
 
-Use [Deskpaper's README](README.md) as the example. Other repos can reference
-this section and adapt the headings, commands, and requirements to their app.
+Use these conventions when editing [Deskpaper's README](README.md).
 
 - Start with one sentence that names the app's job and any platform or desktop
   integration that matters to a user. For a GTK 4 app, describe how it follows
