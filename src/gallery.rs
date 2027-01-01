@@ -23,7 +23,6 @@ const MAX_DIRECTORY_ENTRIES: usize = 20_000;
 const THUMBNAIL_WIDTH: i32 = 216;
 const THUMBNAIL_HEIGHT: i32 = 122;
 const THUMBNAIL_CACHE_SIZE: usize = 192;
-const THUMBNAIL_WORKERS: usize = 3;
 
 #[derive(Clone, Debug)]
 struct Wallpaper {
@@ -73,19 +72,26 @@ struct Gallery {
     choosing_folder: bool,
     scanning: bool,
     applying: bool,
+    config_error: Option<String>,
     status: Option<String>,
 }
 
 impl Gallery {
     fn open(path: &Path) -> Self {
         let preferences = path.with_file_name("gallery.toml");
-        let wallpaper = config::load::<Config>(path);
+        let wallpaper = config::load_selection(path);
         let gallery = config::load::<GalleryConfig>(&preferences);
-        let status = wallpaper
-            .as_ref()
-            .err()
-            .or_else(|| gallery.as_ref().err())
-            .map(|error| format!("{error:#}"));
+        let config_error = wallpaper.as_ref().err().map(|error| {
+            eprintln!("deskpaper: open wallpaper settings: {error:#}");
+            error.to_string()
+        });
+        let status = gallery.as_ref().err().map(|error| {
+            eprintln!("deskpaper: open gallery preferences: {error:#}");
+            format!(
+                "Could not load gallery preferences from {}.",
+                preferences.display()
+            )
+        });
         let current = wallpaper.unwrap_or_default();
         let gallery = gallery.unwrap_or_default();
         let folder = gallery.folder.or_else(|| {
@@ -111,6 +117,7 @@ impl Gallery {
             choosing_folder: false,
             scanning: false,
             applying: false,
+            config_error,
             status,
         }
     }
@@ -148,7 +155,8 @@ impl Thumbnails {
     fn new(runtime: tokio::runtime::Handle) -> Rc<Self> {
         Rc::new(Self {
             runtime,
-            workers: Arc::new(Semaphore::new(THUMBNAIL_WORKERS)),
+            // Each thumbnail can require decoding a full-size wallpaper.
+            workers: Arc::new(Semaphore::new(1)),
             cache: RefCell::default(),
             jobs: RefCell::default(),
             revision: Cell::default(),
@@ -946,7 +954,7 @@ impl Picker {
     fn apply(self: &Rc<Self>) {
         let (current, draft) = {
             let mut state = self.state.borrow_mut();
-            if state.applying || state.current == state.draft {
+            if state.applying || state.config_error.is_some() || state.current == state.draft {
                 return;
             }
             state.applying = true;
@@ -1005,7 +1013,8 @@ impl Picker {
         self.use_default
             .set_sensitive(!state.applying && overridden);
         let pending = state.current != state.draft;
-        self.apply.set_sensitive(!state.applying && pending);
+        self.apply
+            .set_sensitive(!state.applying && state.config_error.is_none() && pending);
 
         self.scroller.set_visible(has_items);
         self.empty.set_visible(!has_items);
@@ -1039,9 +1048,9 @@ impl Picker {
             label
         };
         self.current.set_label(&current);
-        self.status.set_visible(state.status.is_some());
-        self.status
-            .set_label(state.status.as_deref().unwrap_or_default());
+        let status = state.config_error.as_deref().or(state.status.as_deref());
+        self.status.set_visible(status.is_some());
+        self.status.set_label(status.unwrap_or_default());
     }
 }
 

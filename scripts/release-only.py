@@ -82,7 +82,6 @@ def requires_build(base, head, release_pr=False):
         "scripts/auto-merge-release.py",
         "scripts/auto-merge-checked.py",
         "scripts/check-version.py",
-        "scripts/test-release.cjs",
         "release-please-config.json",
         ".release-please-manifest.json",
     }

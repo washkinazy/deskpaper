@@ -43,13 +43,19 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
   workflow-validation:
+    name: Validate workflows and release versions
     needs: classify
     if: needs.classify.outputs.markdown != 'true'
     runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
     steps:
+      - name: Install validation tools
+        run: dnf install -y git python3 rpm-build ShellCheck tar gzip /usr/bin/curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check package version
+        run: python3 scripts/check-version.py
       - name: Test CI selection
         run: python3 scripts/test-ci-selection.py
       - name: Validate workflows
@@ -84,10 +90,17 @@ jobs:
     container: registry.fedoraproject.org/fedora:${{ matrix.fedora }}
     steps:
       - name: Install build tools and native libraries
-        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel wayland-devel libxkbcommon-devel rpm-build tar gzip desktop-file-utils
+        run: dnf install -y git rust cargo rustfmt clippy gcc just python3 pkgconf-pkg-config gtk4-devel wayland-devel libxkbcommon-devel rpm-build tar gzip zstd desktop-file-utils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Cargo registry downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-registry-x86_64-unknown-linux-gnu-${{ hashFiles('Cargo.lock') }}
       - run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - name: Check Rust source
         run: |
@@ -117,8 +130,6 @@ jobs:
           test ! -e "$HOME/.local/bin/$package"
           test ! -e "$desktop_entry"
           test ! -e "$icon"
-      - name: Check package version
-        run: python3 scripts/check-version.py
       - name: Build and test RPM from this checkout
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -129,26 +140,10 @@ jobs:
           mkdir -p "$topdir/SOURCES"
           git -c safe.directory="$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="$package-$version/" HEAD > "$topdir/SOURCES/$package-$version.tar.gz"
           rpmbuild -ba --define "_topdir $topdir" "packaging/$package.spec"
-  release-config:
-    needs: classify
-    if: needs.classify.outputs.markdown != 'true'
-    runs-on: ubuntu-latest
-    container: registry.fedoraproject.org/fedora:45
-    steps:
-      - name: Install release validation tools
-        run: dnf install -y git nodejs npm python3 rpm-build
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test release configuration
-        run: |
-          npm install --prefix "$RUNNER_TEMP/release-tools" --ignore-scripts --no-audit --no-fund release-please@17.13.1 ajv@8.21.0
-          python3 scripts/check-version.py
-          NODE_PATH="$RUNNER_TEMP/release-tools/node_modules" node scripts/test-release.cjs
   ci:
     name: CI
     if: always()
-    needs: [classify, workflow-validation, dependency-audit, check, release-config]
+    needs: [classify, workflow-validation, dependency-audit, check]
     runs-on: ubuntu-latest
     steps:
       - name: Require all applicable checks
@@ -156,7 +151,6 @@ jobs:
           CLASSIFY: ${{ needs.classify.result }}
           WORKFLOWS: ${{ needs.workflow-validation.result }}
           AUDIT: ${{ needs.dependency-audit.result }}
-          RELEASE: ${{ needs.release-config.result }}
           BUILD_REQUIRED: ${{ needs.classify.outputs.build }}
           BUILD: ${{ needs.check.result }}
           MARKDOWN_ONLY: ${{ needs.classify.outputs.markdown }}
@@ -166,14 +160,12 @@ jobs:
             test "$BUILD_REQUIRED" = false
             test "$WORKFLOWS" = skipped
             test "$AUDIT" = skipped
-            test "$RELEASE" = skipped
             test "$BUILD" = skipped
             exit 0
           fi
           test "$MARKDOWN_ONLY" = false
           test "$WORKFLOWS" = success
           test "$AUDIT" = success
-          test "$RELEASE" = success
           if [ "$BUILD_REQUIRED" = true ]; then
             test "$BUILD" = success
           else

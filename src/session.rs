@@ -24,14 +24,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, MAX_CONFIG_SIZE};
 
-// Legacy selections are absolute paths. The prefix cannot be confused with one.
-const APPLY_PREFIX: &str = "deskpaper-config\n";
-const SETTINGS_PREFIX: &str = "deskpaper-settings\n";
 const LAYOUT_PREFIX: &str = "deskpaper-layout\n";
 const MAX_MESSAGE: u64 = 3 * MAX_CONFIG_SIZE;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTCOME_UNCONFIRMED: &str =
-    "Deskpaper could not confirm whether the renderer applied the request";
+    "Deskpaper could not confirm the wallpaper update. Check the wallpaper before retrying.";
+const RESTART_RENDERER: &str = "Restart the Deskpaper renderer, then reopen the gallery.";
 
 pub struct Session {
     socket: PathBuf,
@@ -86,7 +84,10 @@ impl Session {
                 return Ok(stream);
             }
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "Deskpaper renderer exited with {status}");
+                ensure!(
+                    status.success(),
+                    "The wallpaper renderer failed to start ({status}). Run deskpaper restore in a terminal for details."
+                );
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -141,9 +142,6 @@ pub struct Instance<'a> {
 
 pub enum Update {
     Restore,
-    Select(PathBuf),
-    Apply(Config),
-    ApplySettings(Config),
     ApplyLayout { expected: Config, next: Config },
 }
 
@@ -176,7 +174,10 @@ impl Instance<'_> {
                             let result = handle(&mut stream, &sender);
                             let _ = match result {
                                 Ok(()) => stream.write_all(b"ok"),
-                                Err(err) => write!(stream, "error: {err:#}"),
+                                Err(err) => {
+                                    eprintln!("deskpaper: wallpaper renderer request: {err:#}");
+                                    write!(stream, "error: {err}")
+                                }
                             };
                         }
                         Err(err) => {
@@ -216,19 +217,7 @@ fn remove_stale_socket(path: &Path) -> Result<()> {
 fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let message = read_message(stream, Instant::now() + IO_TIMEOUT)?;
-    let update = if let Some(config) = message.strip_prefix(LAYOUT_PREFIX) {
-        let LayoutUpdate { expected, next } =
-            toml::from_str(config).context("read display wallpaper settings")?;
-        Update::ApplyLayout { expected, next }
-    } else if let Some(config) = message.strip_prefix(APPLY_PREFIX) {
-        Update::Apply(toml::from_str(config).context("read wallpaper settings")?)
-    } else if let Some(config) = message.strip_prefix(SETTINGS_PREFIX) {
-        Update::ApplySettings(toml::from_str(config).context("read wallpaper settings")?)
-    } else if message.is_empty() {
-        Update::Restore
-    } else {
-        Update::Select(PathBuf::from(message))
-    };
+    let update = parse_request(&message)?;
     let (reply, result) = mpsc::channel();
     let deadline = Instant::now() + IO_TIMEOUT;
     sender
@@ -241,6 +230,19 @@ fn handle(stream: &mut UnixStream, sender: &channel::Sender<Request>) -> Result<
     result
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .context(OUTCOME_UNCONFIRMED)?
+}
+
+fn parse_request(message: &str) -> Result<Update> {
+    if message.is_empty() {
+        return Ok(Update::Restore);
+    }
+    let config = message.strip_prefix(LAYOUT_PREFIX).with_context(|| {
+        format!("The Deskpaper renderer received an unsupported request. {RESTART_RENDERER}")
+    })?;
+    let LayoutUpdate { expected, next } = toml::from_str(config).with_context(|| {
+        format!("The Deskpaper renderer could not read the wallpaper layout. {RESTART_RENDERER}")
+    })?;
+    Ok(Update::ApplyLayout { expected, next })
 }
 
 fn read_message(stream: &mut UnixStream, deadline: Instant) -> Result<String> {
@@ -310,8 +312,10 @@ fn request(mut stream: UnixStream, message: &str) -> Result<()> {
         Ok(())
     } else if response.is_empty() {
         bail!(OUTCOME_UNCONFIRMED)
+    } else if let Some(error) = response.strip_prefix("error: ") {
+        bail!("{error}")
     } else {
-        bail!("{response}")
+        bail!("The Deskpaper renderer sent an unexpected reply. {RESTART_RENDERER}")
     }
 }
 
@@ -319,6 +323,37 @@ fn request(mut stream: UnixStream, message: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn ipc_accepts_restore_and_layout_and_rejects_other_requests() -> Result<()> {
+        assert!(matches!(parse_request("")?, Update::Restore));
+        let message = format!("{LAYOUT_PREFIX}[expected]\n[next]\nwallpaper = '/wallpaper.png'");
+        let Update::ApplyLayout { expected, next } = parse_request(&message)? else {
+            panic!("expected a layout request");
+        };
+        assert_eq!(expected, Config::default());
+        assert_eq!(next.wallpaper.as_deref(), Some(Path::new("/wallpaper.png")));
+
+        for message in [
+            "/wallpaper.png",
+            "deskpaper-config\n",
+            "deskpaper-settings\n",
+        ] {
+            let error = parse_request(message).err().context("expected rejection")?;
+            assert!(error.to_string().contains(RESTART_RENDERER));
+        }
+        let malformed = format!("{LAYOUT_PREFIX}next =");
+        let error = parse_request(&malformed)
+            .err()
+            .context("expected rejection")?;
+        assert!(
+            error
+                .to_string()
+                .contains("could not read the wallpaper layout")
+        );
+        assert!(error.source().is_some());
+        Ok(())
+    }
 
     #[test]
     fn runtime_dir_must_be_private_and_a_directory() -> Result<()> {

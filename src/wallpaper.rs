@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use image::{ImageFormat, ImageReader, Limits, RgbaImage, imageops};
+use image::{GenericImageView, ImageFormat, ImageReader, Limits, Rgba, RgbaImage, imageops};
 
 use crate::config::Scale;
 
@@ -14,7 +14,7 @@ const MAX_DIMENSION: u32 = 16_384;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_FILE_SIZE: u64 = 128 * 1024 * 1024;
 
-fn check_size(width: u32, height: u32) -> Result<()> {
+pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
     ensure!(
         width != 0
             && height != 0
@@ -83,12 +83,7 @@ pub fn fill(image: &RgbaImage, width: u32, height: u32) -> Result<RgbaImage> {
         crop_width,
         crop_height,
     );
-    Ok(imageops::resize(
-        &*cropped,
-        width,
-        height,
-        imageops::FilterType::Triangle,
-    ))
+    resize(&*cropped, width, height)
 }
 
 pub fn layout(image: &RgbaImage, width: u32, height: u32, scale: Scale) -> Result<RgbaImage> {
@@ -113,8 +108,7 @@ pub fn layout(image: &RgbaImage, width: u32, height: u32, scale: Scale) -> Resul
                         height,
                     )
                 };
-            let fitted =
-                imageops::resize(image, fit_width, fit_height, imageops::FilterType::Triangle);
+            let fitted = resize(image, fit_width, fit_height)?;
             if (fit_width, fit_height) == (width, height) {
                 Ok(fitted)
             } else {
@@ -123,6 +117,26 @@ pub fn layout(image: &RgbaImage, width: u32, height: u32, scale: Scale) -> Resul
         }
         Scale::Center => Ok(centered(image, width, height)),
     }
+}
+
+fn resize(
+    image: &impl GenericImageView<Pixel = Rgba<u8>>,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage> {
+    // The image crate resamples vertically into a floating-point image first.
+    // Its width is the input width, even when downscaling a very wide image.
+    ensure!(
+        image.dimensions() == (width, height)
+            || u64::from(image.width()) * u64::from(height) <= MAX_PIXELS,
+        "the source and target dimensions require too much resize memory"
+    );
+    Ok(imageops::resize(
+        image,
+        width,
+        height,
+        imageops::FilterType::Triangle,
+    ))
 }
 
 fn centered(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
@@ -187,5 +201,11 @@ mod tests {
         assert!(layout(&RgbaImage::new(0, 1), 1, 1, Scale::Fit).is_err());
         assert!(layout(&RgbaImage::new(1, 1), 0, 1, Scale::Center).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn rejects_oversized_resize_intermediate_with_small_input_and_output() {
+        let wide = RgbaImage::new(MAX_DIMENSION, 1);
+        assert!(resize(&wide, 1, MAX_DIMENSION).is_err());
     }
 }
