@@ -130,10 +130,12 @@ jobs:
           test ! -e "$previous_entry"
           grep -Fxq "Icon=$package" "$desktop_entry"
           cmp "assets/$package.png" "$icon"
+          sed 's/^Name=.*/Name=My Deskpaper/' "assets/$desktop_file" > "$previous_entry"
           just uninstall
           test ! -e "$HOME/.local/bin/$package"
           test ! -e "$desktop_entry"
           test ! -e "$icon"
+          grep -Fxq 'Name=My Deskpaper' "$previous_entry"
       - name: Build and test RPM from this checkout
         env:
           CARGO_NET_OFFLINE: 'true'
