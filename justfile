@@ -6,11 +6,14 @@ build: (_cargo "build" "--release" "--locked")
 
 install: build
     install -Dm755 "{{build_dir}}/release/deskpaper" "$HOME/.local/bin/deskpaper"
-    install -Dm644 assets/deskpaper.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
+    install -Dm644 assets/io.github.washkinazy.Deskpaper.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.washkinazy.Deskpaper.desktop"
+    old_entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"; \
+        if cmp -s -- assets/io.github.washkinazy.Deskpaper.desktop "$old_entry"; then rm -f -- "$old_entry"; fi
     install -Dm644 assets/deskpaper.png "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps/deskpaper.png"
 
 uninstall:
-    rm -f -- "$HOME/.local/bin/deskpaper" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
+    rm -f -- "$HOME/.local/bin/deskpaper" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.washkinazy.Deskpaper.desktop"
+    rm -f -- "${XDG_DATA_HOME:-$HOME/.local/share}/applications/deskpaper.desktop"
     rm -f -- "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps/deskpaper.png"
 
 check: (_cargo "check" "--all-targets" "--locked")

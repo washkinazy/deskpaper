@@ -4,8 +4,9 @@ Deskpaper is a Wayland wallpaper manager that follows your GTK 4 theme.
 
 ## Wallpaper gallery
 
-Run `deskpaper` or open **Deskpaper** from the application launcher. Choose a
-wallpaper folder to browse its PNG and JPEG images.
+Run `deskpaper` or open **Deskpaper** from the application launcher. Launching it
+again brings the existing gallery window forward. Choose a wallpaper folder
+to browse its PNG and JPEG images.
 
 Search by filename, sort by name or modification date, and use **Refresh** to
 rescan after adding or replacing images. Check **Sub-folders** to include

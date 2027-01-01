@@ -20,6 +20,7 @@ use crate::{
 };
 
 const MAX_DIRECTORY_ENTRIES: usize = 20_000;
+const APPLICATION_ID: &str = "io.github.washkinazy.Deskpaper";
 const THUMBNAIL_WIDTH: i32 = 216;
 const THUMBNAIL_HEIGHT: i32 = 122;
 const THUMBNAIL_CACHE_SIZE: usize = 192;
@@ -352,15 +353,39 @@ struct Picker {
 }
 
 pub fn run() -> Result<()> {
+    glib::set_prgname(Some("deskpaper"));
+    let application = gtk::Application::builder()
+        .application_id(APPLICATION_ID)
+        .build();
+    application
+        .register(gio::Cancellable::NONE)
+        .context("register the Deskpaper gallery")?;
+    ensure!(
+        application.dbus_connection().is_some(),
+        "Deskpaper needs a session D-Bus connection to open the gallery"
+    );
+    let _runtime = if application.is_remote() {
+        None
+    } else {
+        Some(set_up_gallery(&application)?)
+    };
+    let result = application.run_with_args::<&str>(&[]);
+    ensure!(
+        result == glib::ExitCode::SUCCESS,
+        "Deskpaper closed with {result:?}"
+    );
+    Ok(())
+}
+
+fn set_up_gallery(application: &gtk::Application) -> Result<tokio::runtime::Runtime> {
     let path = config::path()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("start Deskpaper's background workers")?;
-    glib::set_prgname(Some("deskpaper"));
-    gtk::init().context("open the GTK display")?;
     let display = gdk::Display::default().context("get the GTK display")?;
+    gtk::Window::set_default_icon_name("deskpaper");
     let styles = gtk::CssProvider::new();
     styles.load_from_data(
         ".deskpaper-controls > button,
@@ -379,9 +404,6 @@ pub fn run() -> Result<()> {
         &styles,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
-    let application = gtk::Application::builder()
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
     let handle = runtime.handle().clone();
     application.connect_activate(move |application| {
         if let Some(window) = application.active_window() {
@@ -390,12 +412,7 @@ pub fn run() -> Result<()> {
         }
         Picker::open(application, Gallery::open(&path), handle.clone());
     });
-    let result = application.run_with_args::<&str>(&[]);
-    ensure!(
-        result == glib::ExitCode::SUCCESS,
-        "Deskpaper closed with {result:?}"
-    );
-    Ok(())
+    Ok(runtime)
 }
 
 impl Picker {
