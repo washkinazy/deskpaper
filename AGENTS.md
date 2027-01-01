@@ -2,11 +2,10 @@
 
 Deskpaper is a Rust wallpaper manager for Wayland. Target Fedora and standalone Niri
 first. Read [README.md](README.md) for the agreed prototype scope and command
-behavior. Use the same branch, review, and validation pattern as Vigil. Adapt
-the application-specific guidance when starting the other desktop utilities.
+behavior. Adapt the application-specific guidance when starting the other
+desktop utilities.
 
-- Keep application code here and session startup and personal preferences in
-  the dotfiles repository. Preserve unrelated work.
+- Preserve unrelated work.
 - Use `just install` to install a local development build. End users can install
   the Fedora RPM from the COPR listed in the README.
 - Do not select a license or claim compatibility with untested compositors.
