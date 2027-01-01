@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.3](https://github.com/washkinazy/deskpaper/compare/v0.6.2...v0.6.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* address Deskpaper audit findings ([#29](https://github.com/washkinazy/deskpaper/issues/29)) ([99e50c5](https://github.com/washkinazy/deskpaper/commit/99e50c53454055913347cb837e0d2aa7bb869d6e))
+
 ## [0.6.2](https://github.com/washkinazy/deskpaper/compare/v0.6.1...v0.6.2) (2026-12-31)
 
 
